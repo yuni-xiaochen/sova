@@ -13,10 +13,16 @@ export type IpcErrorCode =
   | 'PROVIDER_ERROR'
   | 'INTERNAL_ERROR'
 
+export type IpcSerializablePrimitive = string | number | boolean | null
+export type IpcSerializableValue =
+  | IpcSerializablePrimitive
+  | IpcSerializableValue[]
+  | { [key: string]: IpcSerializableValue }
+
 export interface IpcError {
   code: IpcErrorCode
   message: string
-  details?: Record<string, unknown>
+  details?: Record<string, IpcSerializableValue>
 }
 
 export type IpcResult<T> = { ok: true; data: T } | { ok: false; error: IpcError }
@@ -150,6 +156,8 @@ export interface ModelProviderConfig {
   baseUrl: string
   model: string
   hasApiKey: boolean
+  /** 禁止通过对象展开将明文密钥带入响应。 */
+  apiKey?: never
 }
 
 export interface AppSettings {
@@ -195,11 +203,11 @@ export const IPC_INVOKE_CHANNELS = {
   agentCancelTurn: 'agent.cancelTurn',
   settingsGet: 'settings.get',
   settingsUpdate: 'settings.update',
-} as const
+} as const satisfies Record<string, IpcInvokeChannel>
 
 export const IPC_EVENT_CHANNELS = {
   agentStreamEvent: 'agent.streamEvent',
-} as const
+} as const satisfies Record<string, IpcEventChannel>
 
 interface InvokeSpec<Request, Response> {
   request: Request
@@ -207,32 +215,26 @@ interface InvokeSpec<Request, Response> {
 }
 
 export interface IpcInvokeContract {
-  [IPC_INVOKE_CHANNELS.spacesList]: InvokeSpec<void, CourseSpace[]>
-  [IPC_INVOKE_CHANNELS.spacesCreate]: InvokeSpec<CreateSpaceRequest, CourseSpace>
-  [IPC_INVOKE_CHANNELS.spacesDelete]: InvokeSpec<DeleteSpaceRequest, DeleteEntityResponse>
-  [IPC_INVOKE_CHANNELS.documentsList]: InvokeSpec<ListDocumentsRequest, StudyDocument[]>
-  [IPC_INVOKE_CHANNELS.documentsImportPdf]: InvokeSpec<ImportPdfRequest, ImportPdfResponse | null>
-  [IPC_INVOKE_CHANNELS.documentsUpdateProgress]: InvokeSpec<
-    UpdateDocumentProgressRequest,
-    StudyDocument
-  >
-  [IPC_INVOKE_CHANNELS.documentsDelete]: InvokeSpec<DeleteDocumentRequest, DeleteEntityResponse>
-  [IPC_INVOKE_CHANNELS.highlightsListByDocument]: InvokeSpec<
-    ListHighlightsByDocumentRequest,
-    Highlight[]
-  >
-  [IPC_INVOKE_CHANNELS.highlightsCreate]: InvokeSpec<CreateHighlightRequest, Highlight>
-  [IPC_INVOKE_CHANNELS.highlightsUpdate]: InvokeSpec<UpdateHighlightRequest, Highlight>
-  [IPC_INVOKE_CHANNELS.highlightsDelete]: InvokeSpec<DeleteHighlightRequest, DeleteEntityResponse>
-  [IPC_INVOKE_CHANNELS.cardsList]: InvokeSpec<ListCardsRequest, KnowledgeCard[]>
-  [IPC_INVOKE_CHANNELS.cardsSearch]: InvokeSpec<SearchCardsRequest, CardSearchResult[]>
-  [IPC_INVOKE_CHANNELS.cardsCreate]: InvokeSpec<CreateCardRequest, KnowledgeCard>
-  [IPC_INVOKE_CHANNELS.cardsUpdate]: InvokeSpec<UpdateCardRequest, KnowledgeCard>
-  [IPC_INVOKE_CHANNELS.cardsDelete]: InvokeSpec<DeleteCardRequest, DeleteEntityResponse>
-  [IPC_INVOKE_CHANNELS.agentStartTurn]: InvokeSpec<AgentTurnRequest, StartAgentTurnResponse>
-  [IPC_INVOKE_CHANNELS.agentCancelTurn]: InvokeSpec<CancelAgentTurnRequest, CancelAgentTurnResponse>
-  [IPC_INVOKE_CHANNELS.settingsGet]: InvokeSpec<void, AppSettings>
-  [IPC_INVOKE_CHANNELS.settingsUpdate]: InvokeSpec<UpdateSettingsRequest, AppSettings>
+  'spaces.list': InvokeSpec<void, CourseSpace[]>
+  'spaces.create': InvokeSpec<CreateSpaceRequest, CourseSpace>
+  'spaces.delete': InvokeSpec<DeleteSpaceRequest, DeleteEntityResponse>
+  'documents.list': InvokeSpec<ListDocumentsRequest, StudyDocument[]>
+  'documents.importPdf': InvokeSpec<ImportPdfRequest, ImportPdfResponse | null>
+  'documents.updateProgress': InvokeSpec<UpdateDocumentProgressRequest, StudyDocument>
+  'documents.delete': InvokeSpec<DeleteDocumentRequest, DeleteEntityResponse>
+  'highlights.listByDocument': InvokeSpec<ListHighlightsByDocumentRequest, Highlight[]>
+  'highlights.create': InvokeSpec<CreateHighlightRequest, Highlight>
+  'highlights.update': InvokeSpec<UpdateHighlightRequest, Highlight>
+  'highlights.delete': InvokeSpec<DeleteHighlightRequest, DeleteEntityResponse>
+  'cards.list': InvokeSpec<ListCardsRequest, KnowledgeCard[]>
+  'cards.search': InvokeSpec<SearchCardsRequest, CardSearchResult[]>
+  'cards.create': InvokeSpec<CreateCardRequest, KnowledgeCard>
+  'cards.update': InvokeSpec<UpdateCardRequest, KnowledgeCard>
+  'cards.delete': InvokeSpec<DeleteCardRequest, DeleteEntityResponse>
+  'agent.startTurn': InvokeSpec<AgentTurnRequest, StartAgentTurnResponse>
+  'agent.cancelTurn': InvokeSpec<CancelAgentTurnRequest, CancelAgentTurnResponse>
+  'settings.get': InvokeSpec<void, AppSettings>
+  'settings.update': InvokeSpec<UpdateSettingsRequest, AppSettings>
 }
 
 export type IpcInvokeChannel = keyof IpcInvokeContract
@@ -240,19 +242,31 @@ export type IpcInvokeRequest<C extends IpcInvokeChannel> = IpcInvokeContract[C][
 export type IpcInvokeResponse<C extends IpcInvokeChannel> = IpcInvokeContract[C]['response']
 
 export interface IpcEventContract {
-  [IPC_EVENT_CHANNELS.agentStreamEvent]: AgentStreamPushEvent
+  'agent.streamEvent': AgentStreamPushEvent
 }
 
 export type IpcEventChannel = keyof IpcEventContract
 export type IpcUnsubscribe = () => void
 
+// satisfies 校验常量值合法，反向检查契约中的每个频道都有对应常量。
+type Values<T> = T[keyof T]
+type AssertNever<T extends never> = T
+export type IpcMissingChannels = AssertNever<
+  | Exclude<IpcInvokeChannel, Values<typeof IPC_INVOKE_CHANNELS>>
+  | Exclude<IpcEventChannel, Values<typeof IPC_EVENT_CHANNELS>>
+>
+
+export type IpcInvokeArgs = {
+  [C in IpcInvokeChannel]: IpcInvokeRequest<C> extends void
+    ? [channel: C]
+    : [channel: C, request: IpcInvokeRequest<C>]
+}[IpcInvokeChannel]
+
+export type IpcEventArgs = {
+  [C in IpcEventChannel]: [channel: C, listener: (payload: IpcEventContract[C]) => void]
+}[IpcEventChannel]
+
 export interface SovaIpcApi {
-  invoke<C extends IpcInvokeChannel>(
-    channel: C,
-    ...args: IpcInvokeRequest<C> extends void ? [] : [request: IpcInvokeRequest<C>]
-  ): Promise<IpcResult<IpcInvokeResponse<C>>>
-  on<C extends IpcEventChannel>(
-    channel: C,
-    listener: (payload: IpcEventContract[C]) => void,
-  ): IpcUnsubscribe
+  invoke<A extends IpcInvokeArgs>(...args: A): Promise<IpcResult<IpcInvokeResponse<A[0]>>>
+  on(...args: IpcEventArgs): IpcUnsubscribe
 }
