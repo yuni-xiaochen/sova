@@ -1,0 +1,161 @@
+/*
+ * sova design tokens — the ONLY file permitted to define raw color literals
+ * (enforced by `pnpm lint:design`).
+ *
+ * Principles: Quiet chrome, loud content; 4-step neutral surfaces; hairline inset rings;
+ * Owl Indigo as the single restrained brand accent; CJK-friendly 1.6 prose leading.
+ */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Four neutral surface steps */
+  --bg-sidebar: #f7f7f8;
+  --bg-app: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-popover: #ffffff;
+  --bg-subtle: #f2f2f5;
+  --bg-hover: rgb(0 0 0 / 4%);
+  --bg-selected: rgb(0 0 0 / 6.5%);
+
+  /* Text hierarchy */
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --text-faint: #a1a1aa;
+
+  /* Translucent hairline borders */
+  --border-subtle: rgb(0 0 0 / 6%);
+  --border-default: rgb(0 0 0 / 10%);
+  --border-strong: rgb(0 0 0 / 18%);
+  --hairline: 1px;
+
+  /* Owl Indigo accent (restrained, scholarly) */
+  --accent: #4c5fd5;
+  --accent-hover: #3e50c4;
+  --accent-soft: rgb(76 95 213 / 10%);
+  --accent-foreground: #ffffff;
+
+  /* Semantic status colors */
+  --attention: #d97706;
+  --attention-soft: rgb(217 119 6 / 12%);
+  --success: #16a34a;
+  --success-soft: rgb(22 163 74 / 12%);
+  --danger: #dc2626;
+  --danger-soft: rgb(220 38 38 / 12%);
+
+  /* Reader highlight pen tints (low saturation, readable over text) */
+  --hl-yellow: rgb(250 204 21 / 32%);
+  --hl-indigo: rgb(99 102 241 / 22%);
+  --hl-green: rgb(34 197 94 / 22%);
+  --hl-rose: rgb(244 63 94 / 22%);
+
+  /* Elevation & inset rings */
+  --ring-card: 0 0 0 var(--hairline) var(--border-default);
+  --ring-strong: 0 0 0 var(--hairline) var(--border-strong);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 5%), 0 4px 10px -4px rgb(0 0 0 / 8%);
+  --shadow-md: 0 2px 6px rgb(0 0 0 / 7%), 0 12px 24px -8px rgb(0 0 0 / 12%);
+  --shadow-lg: 0 4px 12px rgb(0 0 0 / 10%), 0 24px 48px -12px rgb(0 0 0 / 18%);
+
+  /* Scrollbar (Windows thin style) */
+  --scrollbar-thumb: rgb(0 0 0 / 14%);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 26%);
+
+  /* Compact desktop density */
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-composer: 12px;
+  --radius-dialog: 16px;
+  --control-height: 26px;
+  --row-height: 28px;
+  --icon-size: 16px;
+
+  /* Typography */
+  --font-sans: 'Inter Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui,
+    sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'Cascadia Code', Consolas, ui-monospace, monospace;
+  --text-ui: 13px;
+  --text-prose: 14px;
+  --text-code: 12.5px;
+  --text-caption: 12px;
+  --leading-prose: 1.6;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Motion tokens */
+  --duration-instant: 60ms;
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 300ms;
+  --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-overshoot: cubic-bezier(0.34, 1.3, 0.64, 1);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-sidebar: #161618;
+  --bg-app: #1c1c1f;
+  --bg-surface: #232327;
+  --bg-popover: #2a2a30;
+  --bg-subtle: #27272c;
+  --bg-hover: rgb(255 255 255 / 5%);
+  --bg-selected: rgb(255 255 255 / 9%);
+
+  --text-primary: #ececf0;
+  --text-secondary: #a1a1aa;
+  --text-muted: #7c7c86;
+  --text-faint: #52525b;
+
+  --border-subtle: rgb(255 255 255 / 7%);
+  --border-default: rgb(255 255 255 / 11%);
+  --border-strong: rgb(255 255 255 / 20%);
+
+  --accent: #7484f2;
+  --accent-hover: #8694f6;
+  --accent-soft: rgb(116 132 242 / 16%);
+  --accent-foreground: #0f111a;
+
+  --attention: #f59e0b;
+  --attention-soft: rgb(245 158 11 / 16%);
+  --success: #4ade80;
+  --success-soft: rgb(74 222 128 / 15%);
+  --danger: #f87171;
+  --danger-soft: rgb(248 113 113 / 15%);
+
+  --hl-yellow: rgb(250 204 21 / 22%);
+  --hl-indigo: rgb(129 140 248 / 24%);
+  --hl-green: rgb(74 222 128 / 20%);
+  --hl-rose: rgb(251 113 133 / 22%);
+
+  /* Dark mode top-edge highlight + stronger ambient shadows */
+  --shadow-sm: inset 0 1px 0 rgb(255 255 255 / 5%), 0 2px 8px rgb(0 0 0 / 38%);
+  --shadow-md: inset 0 1px 0 rgb(255 255 255 / 6%), 0 12px 28px -6px rgb(0 0 0 / 50%);
+  --shadow-lg: inset 0 1px 0 rgb(255 255 255 / 7%), 0 24px 52px -10px rgb(0 0 0 / 62%);
+
+  --scrollbar-thumb: rgb(255 255 255 / 14%);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 26%);
+
+  /* Slight optical weight reduction on dark surfaces */
+  --weight-regular: 380;
+  --weight-medium: 470;
+}
+
+@media (resolution >= 2dppx) {
+  :root {
+    --hairline: 0.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-instant: 0ms;
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
+  }
+}
