@@ -1,0 +1,18 @@
+{
+  "name": "sova",
+  "productName": "sova",
+  "version": "0.0.1",
+  "private": true,
+  "description": "学生学习与科研的多智能体工作台。",
+  "type": "module",
+  "packageManager": "pnpm@10.15.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "lint:design": "node tools/lint/color-literals.mjs",
+    "lint:size": "node tools/lint/file-size.mjs",
+    "lint:all": "pnpm lint:design && pnpm lint:size",
+    "fake-agent:demo": "node --experimental-strip-types tools/fake-agent/demo.ts"
+  }
+}
