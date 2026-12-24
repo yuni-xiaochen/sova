@@ -1,0 +1,9 @@
+# Keep LF line endings across Windows, macOS and Linux checkouts
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.webp binary
+*.ico binary
+*.pdf binary
