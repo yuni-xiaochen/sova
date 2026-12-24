@@ -20,6 +20,7 @@
 ## 拟定技术栈（M0 审核确认后锁死）
 
 - **桌面主力端（Windows 优先，兼顾 macOS/Linux）**：Electron + electron-vite (Vite) + React 19 + TypeScript (strict) + Tailwind CSS v4 + shadcn/ui (Base UI) + Motion + Zustand + `react-resizable-panels`
+- **智能体运行时**：Pi Agent SDK（`pi-ai` 多模型统一抽象 + `pi-agent-core` 工具循环与会话状态，按需注册 `sova` 专属学习/科研工具），开发与压测期配合 `tools/fake-agent/`
 - **文档 / 科研 / 知识核心库**：`pdfjs-dist`（PDF 伴读与选区）、`@tiptap/*` + `katex`（富文本/公式笔记）、`streamdown`（AI 流式 Markdown/公式渲染）、`@xyflow/react`（知识图谱，M1+）
 - **跨平台演进**：`src/shared/` 严格保持平台无关（禁止引入 Node / Electron / DOM 专属 API），供未来 Web 与 Android/iOS 伴侣端复用领域模型与同步协议
 - **包管理与测试**：`pnpm` + `Vitest`

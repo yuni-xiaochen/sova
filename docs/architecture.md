@@ -32,8 +32,8 @@ flowchart TB
     end
 
     subgraph Host["后台主机层 (Electron Main + Utility Process)"]
-        Orch["多智能体编排器 (Router / Role Registry / Context Assembler)"]
-        Adapters["模型与工具适配层 (OpenAI-Compat / Gemini / Local / FakeAgent)"]
+        Orch["多智能体编排器 (Pi Agent SDK: Role Registry / Custom Tools / Context)"]
+        Adapters["模型适配层 (pi-ai 40+ Providers / Local Ollama / FakeAgent)"]
         Vault["本地知识库与存储 (SQLite 元数据 + 本地文件库 + 向量/全文检索)"]
     end
 
@@ -62,7 +62,7 @@ flowchart TB
     - `researcher`（科研阅读助手：提炼动机/方法/局限、结构化总结）
     - `curator`（知识整理员：将对话与划线提炼为带溯源的原子知识卡片）
   - M1/M2 逐步扩展：`planner`（教务/DDL 管家）、`english`（语境生词与四六级教练）、`career`（简历与模拟面试官）、`roundtable`（圆桌多视角决策）。
-- **Provider 适配器解耦**：编排层只依赖统一 `AgentProvider` 接口，屏蔽 OpenAI / Gemini / 本地 Ollama / 第三方中转 API 差异；开发测试期直接挂 `FakeAgentProvider` 零成本跑通全部流式交互。
+- **基于 Pi Agent SDK 的嵌入式运行时**：不依赖用户额外安装外部 CLI，直接以 `pi-agent-core` + `pi-ai` 作为内嵌 TypeScript Agent 引擎，把 `sova` 的学习/科研能力注册为最小化 Custom Tools（如 `read_document_context`、`create_knowledge_card`、`search_knowledge`、`query_schedule_ddls`），按角色按需挂载以控制 Token 消耗；外层仍封装在统一的 `AgentProvider` 接口后，开发测试期直接挂 `FakeAgentProvider` 零成本跑通全部流式交互。
 
 ### 4. 本地知识库与统一学生画像（`src/main/storage/`）
 - **原文层**：管理用户导入或链接的本地 PDF / 教材 / 论文（保留原路径或托管到 Vault 目录，记录 SHA-256 去重）。
