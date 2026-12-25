@@ -33,6 +33,25 @@ function deferred() {
   return { promise, resolve }
 }
 
+function observeStartupReconcile(store: ProviderSecretStore) {
+  let startup: Promise<unknown> | undefined
+  const wrapped: ProviderSecretStore = {
+    ...store,
+    reconcile: (settingsHash) => {
+      const pending = store.reconcile(settingsHash)
+      if (!startup) startup = pending
+      return pending
+    },
+  }
+  return {
+    store: wrapped,
+    async wait() {
+      expect(startup).toBeDefined()
+      await startup
+    },
+  }
+}
+
 async function diskState(dir: string) {
   const settingsFile = join(dir, 'settings.json')
   const disk = await readFile(settingsFile, 'utf8').catch(() => undefined)
@@ -149,10 +168,12 @@ describe('atomic settings and secret commit staging', () => {
     expect(stale.pending).toHaveLength(1)
 
     const restarted = createClient(dir)
+    const observed = observeStartupReconcile(createStorageSecretStore(restarted))
     const reopened = await openSettings(dir, undefined, {
       cipher,
-      secrets: createStorageSecretStore(restarted),
+      secrets: observed.store,
     })
+    await observed.wait()
     const reconciled = await diskState(dir)
     expect(reconciled.pending).toEqual([])
     expect(reconciled.secrets).toEqual([])
@@ -209,10 +230,12 @@ describe('atomic settings and secret commit staging', () => {
 
     await client.close()
     const restarted = createClient(dir)
+    const observed = observeStartupReconcile(createStorageSecretStore(restarted))
     const reopened = await openSettings(dir, undefined, {
       cipher,
-      secrets: createStorageSecretStore(restarted),
+      secrets: observed.store,
     })
+    await observed.wait()
     const recovered = await diskState(dir)
     expect(recovered.pending).toEqual([])
     expect(recovered.secrets).toHaveLength(1)
