@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   CourseSpace,
+  DocumentAnchor,
   Highlight,
   KnowledgeCard,
   ListCardsRequest,
@@ -64,6 +65,11 @@ export function createLibrary() {
   let highlights: Highlight[] = []
   const cards: KnowledgeCard[] = []
 
+  function requirePage({ documentId, page }: Pick<DocumentAnchor, 'documentId' | 'page'>) {
+    const doc = find(documents, documentId)
+    if (!Number.isInteger(page) || page < 1 || page > doc.pageCount) invalid()
+  }
+
   function deleteDocument(id: string) {
     const deleted = remove(documents, id)
     highlights = highlights.filter((h) => h.anchor.documentId !== id)
@@ -81,7 +87,7 @@ export function createLibrary() {
     )
   }
 
-  return {
+  const handlers = {
     'spaces.list': () => spaces,
     'spaces.create': ({ name, category, semester }) => {
       if (!name?.trim() || !['course', 'research', 'exam', 'interest', 'career'].includes(category))
@@ -118,9 +124,7 @@ export function createLibrary() {
     'highlights.listByDocument': ({ documentId }) =>
       highlights.filter((h) => h.anchor.documentId === documentId),
     'highlights.create': ({ anchor, color, note, linkedCardId }) => {
-      const doc = find(documents, anchor.documentId)
-      if (!Number.isInteger(anchor.page) || anchor.page < 1 || anchor.page > doc.pageCount)
-        invalid()
+      requirePage(anchor)
       return add(highlights, { ...stamp(), anchor, color, note, linkedCardId })
     },
     'highlights.update': ({ highlightId, color, note, linkedCardId }) => {
@@ -146,10 +150,13 @@ export function createLibrary() {
         .slice(0, request.limit)
         .map((card) => ({ card }))
     },
-    'cards.create': ({ title, body, tags = [], source, relatedCardIds = [] }) =>
-      add(cards, { ...stamp(), title, body, tags, source, relatedCardIds }),
+    'cards.create': ({ title, body, tags = [], source, relatedCardIds = [] }) => {
+      if (source) requirePage(source)
+      return add(cards, { ...stamp(), title, body, tags, source, relatedCardIds })
+    },
     'cards.update': ({ cardId, title, body, tags, source, relatedCardIds }) => {
       const card = find(cards, cardId)
+      if (source) requirePage(source)
       if (title !== undefined) card.title = title
       if (body !== undefined) card.body = body
       if (tags !== undefined) card.tags = tags
@@ -168,4 +175,5 @@ export function createLibrary() {
       return deleted
     },
   } satisfies Partial<Handlers>
+  return { ...handlers, requirePage }
 }

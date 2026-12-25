@@ -1,5 +1,5 @@
 import type { IpcMain, WebContents } from 'electron'
-import { IPC_INVOKE_CHANNELS, type IpcInvokeChannel, type ThemeMode } from '../../shared/ipc.ts'
+import { IPC_INVOKE_CHANNELS, type IpcInvokeChannel } from '../../shared/ipc.ts'
 import { createAgent } from './agent.ts'
 import { createLibrary } from './library.ts'
 import { type Handlers, RequestError, result } from './result.ts'
@@ -10,17 +10,13 @@ export function registerIpc(
   ipc: Pick<IpcMain, 'handle'>,
   settings: Settings,
   contents: () => WebContents | undefined,
-  applyTheme: (theme: ThemeMode) => void,
 ) {
+  const { requirePage, ...library } = createLibrary()
   const handlers: Handlers = {
-    ...createLibrary(),
-    ...createAgent(),
+    ...library,
+    ...createAgent(requirePage),
     'settings.get': settings.get,
-    'settings.update': async (patch) => {
-      const updated = await settings.update(patch)
-      if (patch.theme) applyTheme(updated.theme)
-      return updated
-    },
+    'settings.update': (patch) => settings.update(patch),
   }
 
   function register<C extends IpcInvokeChannel>(channel: C) {

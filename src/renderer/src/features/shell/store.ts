@@ -59,14 +59,15 @@ export async function loadLibrary() {
   })
 }
 
-function applyTheme(theme: ThemeMode) {
+function applyTheme(theme: ThemeMode, saved = false) {
   const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
   const resolvedTheme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
   document.documentElement.dataset.theme = resolvedTheme
-  useShell.setState({ theme, resolvedTheme, themeError: false })
+  // A passive refresh after disk recovery must not dismiss a failed save.
+  useShell.setState({ theme, resolvedTheme, themeError: !saved && useShell.getState().themeError })
 }
 
-// A menu invalidation during a write must read after that write has settled.
+// A notification during a write must read after that write has settled.
 let pendingTheme = Promise.resolve()
 export function changeTheme(theme?: ThemeMode) {
   pendingTheme = pendingTheme
@@ -74,7 +75,7 @@ export function changeTheme(theme?: ThemeMode) {
       const response = theme
         ? await window.sova.invoke('settings.update', { theme })
         : await window.sova.invoke('settings.get')
-      if (response.ok) applyTheme(response.data.theme)
+      if (response.ok) applyTheme(response.data.theme, theme !== undefined)
       else useShell.setState({ themeError: true })
     })
     .catch(() => {

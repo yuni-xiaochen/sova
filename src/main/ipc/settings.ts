@@ -5,6 +5,7 @@ import type {
   AppSettings,
   ModelProviderConfig,
   ModelProviderPresetId,
+  ThemeMode,
   UpdateSettingsRequest,
 } from '../../shared/ipc.ts'
 import { RequestError } from './result.ts'
@@ -83,13 +84,19 @@ async function load(file: string): Promise<AppSettings> {
   return { ...merge(defaults(), settings), updatedAt: settings.updatedAt }
 }
 
-export async function openSettings(userData: string) {
+export async function openSettings(userData: string, onThemeChange?: (theme: ThemeMode) => void) {
   const file = join(userData, 'settings.json')
   let readFailed = false
   let current = await load(file).catch(() => {
     readFailed = true
     return defaults()
   })
+
+  function publish(next: AppSettings) {
+    const previous = current.theme
+    current = next
+    if (next.theme !== previous) onThemeChange?.(next.theme)
+  }
 
   let pending = Promise.resolve()
   return {
@@ -109,13 +116,14 @@ export async function openSettings(userData: string) {
         try {
           // Defaults are safe to display during I/O failure, never to overwrite unread data.
           if (readFailed) {
-            current = await load(file)
+            // The recovered snapshot remains authoritative even if the following write fails.
+            publish(await load(file))
             readFailed = false
           }
           const next = merge(current, patch)
           await writeFile(file + '.tmp', JSON.stringify(next), 'utf8')
           await rename(file + '.tmp', file)
-          current = next
+          publish(next)
           return next
         } catch {
           throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot save settings' })

@@ -34,7 +34,8 @@ afterEach(async () => {
 async function host() {
   const dir = await mkdtemp(join(tmpdir(), 'sova-test-'))
   directories.push(dir)
-  const settings = await openSettings(dir)
+  const applyTheme = vi.fn()
+  const settings = await openSettings(dir, applyTheme)
   const handle = vi.fn()
   function newWindow() {
     return Object.assign(new EventEmitter(), {
@@ -49,8 +50,7 @@ async function host() {
     active = newWindow()
     return active
   }
-  const applyTheme = vi.fn()
-  registerIpc({ handle }, settings, () => active as unknown as WebContents, applyTheme)
+  registerIpc({ handle }, settings, () => active as unknown as WebContents)
   const handlers = new Map(handle.mock.calls.map(([name, fn]) => [name, fn]))
   function raw(channel: string, ...args: unknown[]) {
     const sender = active as unknown as WebContents
@@ -322,6 +322,49 @@ it('rejects invalid arguments on every channel without mutating collections or s
   expect(applyTheme).not.toHaveBeenCalled()
   expect(await invoke('cards.delete', { cardId: card.id })).toMatchObject({ ok: true })
 })
+
+it.each([
+  ['vectors', 49, 'INVALID_INPUT'],
+  ['missing', 1, 'NOT_FOUND'],
+] as const)(
+  'rejects a reference to %s page %i before card or turn changes',
+  async (documentId, page, code) => {
+    const { invoke, send, original } = await host()
+    const lastPage = { documentId: 'vectors', page: 48 }
+    const created = await invoke('cards.create', {
+      title: 'original',
+      body: 'text',
+      source: { ...lastPage, documentTitle: 'vectors' },
+    })
+    expect(created.ok).toBe(true)
+    const before = structuredClone(await invoke('cards.list', {}))
+    const patch = {
+      title: 'changed',
+      body: 'new',
+      source: { documentId, documentTitle: 'vectors', page },
+    }
+    const failure = { ok: false, error: { code } }
+    expect(await invoke('cards.create', patch)).toMatchObject(failure)
+    expect(await invoke('cards.update', { cardId: created.data.id, ...patch })).toMatchObject(
+      failure,
+    )
+    expect(await invoke('cards.list', {})).toEqual(before)
+
+    vi.useFakeTimers()
+    const ids = { sessionId: 's', turnId: 't' }
+    const turn = { ...ids, role: 'tutor', prompt: 'explain' } as const
+    const selection = { documentId, page, exactQuote: 'quote' }
+    expect(await invoke('agent.startTurn', { ...turn, selection })).toMatchObject(failure)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(original.listenerCount('destroyed')).toBe(0)
+    expect(await invoke('agent.cancelTurn', ids)).toMatchObject({ data: { cancelled: false } })
+    expect(send).not.toHaveBeenCalled()
+    expect(
+      await invoke('agent.startTurn', { ...turn, selection: { ...selection, ...lastPage } }),
+    ).toMatchObject({ ok: true })
+    vi.runAllTimers()
+  },
+)
 
 it('clears all timers when the sender is destroyed and isolates replacement windows', async () => {
   const { original, replaceWindow, invoke } = await host()

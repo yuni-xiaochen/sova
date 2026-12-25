@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import type { DocumentAnchor } from '../../shared/document.ts'
 import { IPC_EVENT_CHANNELS, type AgentStreamPushEvent } from '../../shared/ipc.ts'
 import { type Handlers, invalid, RequestError } from './result.ts'
 
@@ -6,7 +7,7 @@ function push(sender: WebContents, payload: AgentStreamPushEvent) {
   if (!sender.isDestroyed()) sender.send(IPC_EVENT_CHANNELS.agentStreamEvent, payload)
 }
 
-export function createAgent() {
+export function createAgent(requirePage: (selection: DocumentAnchor) => void) {
   const windows = new WeakMap<WebContents, Map<string, ReturnType<typeof setInterval>>>()
 
   function turnsFor(sender: WebContents) {
@@ -28,8 +29,9 @@ export function createAgent() {
     '再举一个具体的例子。',
   ]
   return {
-    'agent.startTurn': ({ sessionId, turnId, role, prompt }, sender) => {
+    'agent.startTurn': ({ sessionId, turnId, role, prompt, selection }, sender) => {
       if (!sessionId || !turnId || !prompt?.trim()) invalid()
+      if (selection) requirePage(selection)
       const turns = turnsFor(sender)
       const key = JSON.stringify([sessionId, turnId])
       if (turns.has(key))

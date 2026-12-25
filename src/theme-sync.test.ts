@@ -1,11 +1,25 @@
-// @vitest-environment jsdom
 import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { openSettings } from './main/ipc/settings.ts'
 import type { SovaIpcApi, ThemeMode } from './shared/ipc.ts'
-import { changeTheme, useShell, watchTheme } from './renderer/src/features/shell/store.ts'
+
+// Keep Node's filesystem module under Vitest control and give the renderer a real DOM.
+const { JSDOM } = await vi.importActual<{
+  JSDOM: new () => { window: Window & typeof globalThis }
+}>('jsdom')
+
+const io = vi.hoisted(() => ({ read: vi.fn(), rename: vi.fn() }))
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    readFile: io.read.mockImplementation(fs.readFile),
+    rename: io.rename.mockImplementation(fs.rename),
+  }
+})
 
 function gate() {
   let release!: () => void
@@ -15,10 +29,25 @@ function gate() {
   return { waiting, release }
 }
 
-it('converges through the real main, preload and store when a menu notification races a page write', async () => {
+async function startDesktop(recoverDark = false) {
+  vi.resetModules()
+  const { window } = new JSDOM()
+  vi.stubGlobal('window', window)
+  vi.stubGlobal('document', window.document)
+  vi.stubGlobal('Event', window.Event)
+  const { changeTheme, useShell, watchTheme } =
+    await import('./renderer/src/features/shell/store.ts')
+  const { read, rename } = io
   const dir = await mkdtemp(join(tmpdir(), 'sova-sync-'))
+  const file = join(dir, 'settings.json')
   const events = new EventEmitter()
-  const nativeTheme = Object.assign(new EventEmitter(), { themeSource: 'system' })
+  const nativeTheme = new (class extends EventEmitter {
+    themeSource: ThemeMode = 'system'
+    get shouldUseDarkColors() {
+      return this.themeSource === 'dark'
+    }
+  })()
+  const setBackgroundColor = vi.fn()
   const sender = Object.assign(new EventEmitter(), {
     mainFrame: {},
     isDestroyed: () => false,
@@ -29,27 +58,42 @@ it('converges through the real main, preload and store when a menu notification 
   const menuWrite = gate()
   const response = gate()
   let selectTheme!: (theme: ThemeMode) => Promise<void>
-  let reads = 0
-  let writes = 0
+  const calls = { reads: 0, writes: 0, lastUpdate: undefined as unknown }
+  let stop: (() => void) | undefined
+  onTestFinished(async () => {
+    menuWrite.release()
+    response.release()
+    stop?.()
+    window.close()
+    vi.unstubAllGlobals()
+    vi.doUnmock('electron')
+    vi.doUnmock('./main/menu.ts')
+    read.mockClear()
+    rename.mockClear()
+    await rm(dir, { recursive: true, force: true })
+  })
 
+  if (recoverDark) {
+    await (await openSettings(dir)).update({ theme: 'dark' })
+    read.mockClear()
+    read.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+    menuWrite.release()
+    response.release()
+  } else {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    rename.mockImplementationOnce(async (...args: Parameters<typeof actual.rename>) => {
+      await menuWrite.waiting
+      return actual.rename(...args)
+    })
+  }
   vi.stubGlobal('__SOVA_BG_SIDEBAR_LIGHT__', 'light')
   vi.stubGlobal('__SOVA_BG_SIDEBAR_DARK__', 'dark')
-  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  Object.assign(window, { matchMedia: () => Object.assign(new EventTarget(), { matches: false }) })
   vi.doMock('./main/menu.ts', () => ({
     installMenu: (click: typeof selectTheme) => {
       selectTheme = click
     },
   }))
-  vi.doMock('node:fs/promises', async (original) => {
-    const fs = await original<typeof import('node:fs/promises')>()
-    return {
-      ...fs,
-      rename: async (...args: Parameters<typeof fs.rename>) => {
-        await menuWrite.waiting
-        return fs.rename(...args)
-      },
-    }
-  })
   vi.doMock('electron', () => ({
     app: Object.assign(new EventEmitter(), {
       requestSingleInstanceLock: () => true,
@@ -62,64 +106,108 @@ it('converges through the real main, preload and store when a menu notification 
     BrowserWindow: class extends EventEmitter {
       webContents = sender
       isDestroyed = () => false
-      setBackgroundColor = vi.fn()
+      setBackgroundColor = setBackgroundColor
       loadURL = async () => {}
     },
     ipcMain: { handle: ipc.set.bind(ipc) },
     ipcRenderer: {
       on: events.on.bind(events),
       async invoke(channel: string, ...args: unknown[]) {
-        if (channel === 'settings.get') reads++
-        if (channel === 'settings.update') writes++
+        if (channel === 'settings.get') calls.reads++
+        if (channel === 'settings.update') calls.writes++
         const result = await ipc.get(channel)!({ sender, senderFrame: sender.mainFrame }, ...args)
-        if (channel === 'settings.update') await response.waiting
+        if (channel === 'settings.update') {
+          calls.lastUpdate = result
+          await response.waiting
+        }
         return result
       },
     },
     contextBridge: {
-      exposeInMainWorld: (name: string, api: SovaIpcApi) => vi.stubGlobal(name, api),
+      exposeInMainWorld: (name: string, api: SovaIpcApi) => Object.assign(window, { [name]: api }),
     },
   }))
 
-  let stop: (() => void) | undefined
-  try {
-    await import('./preload/index.ts')
-    await import('./main/index.ts')
-    await vi.waitFor(() => expect(selectTheme).toBeTypeOf('function'))
-    stop = watchTheme()
-    await vi.waitFor(() => expect(document.documentElement.dataset.theme).toBe('light'))
-
-    const menu = selectTheme('light')
-    const page = changeTheme('dark')
-    await vi.waitFor(() => expect(writes).toBe(1))
-    menuWrite.release()
-    await menu
-    expect(sender.send).toHaveBeenCalledWith('sova:menu-theme')
-    expect(reads).toBe(1)
-    response.release()
-    await page
-    await vi.waitFor(() => expect(reads).toBe(2))
-
-    async function consistent(theme: ThemeMode) {
-      await vi.waitFor(() => {
-        expect(nativeTheme.themeSource).toBe(theme)
-        expect(useShell.getState().theme).toBe(theme)
-        expect(useShell.getState().resolvedTheme).toBe(theme)
-        expect(document.documentElement.dataset.theme).toBe(theme)
-      })
-      expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).theme).toBe(theme)
-    }
-    await consistent('dark')
-    await selectTheme('light')
-    await consistent('light')
-  } finally {
-    menuWrite.release()
-    response.release()
-    stop?.()
-    vi.unstubAllGlobals()
-    vi.doUnmock('electron')
-    vi.doUnmock('./main/menu.ts')
-    vi.doUnmock('node:fs/promises')
-    await rm(dir, { recursive: true, force: true })
+  await import('./preload/index.ts')
+  await import('./main/index.ts')
+  await vi.waitFor(() => expect(selectTheme).toBeTypeOf('function'))
+  expect(read).toHaveBeenCalledExactlyOnceWith(file, 'utf8')
+  if (recoverDark) {
+    await expect(read.mock.results[0].value).rejects.toMatchObject({ code: 'EACCES' })
   }
+  stop = watchTheme()
+  await vi.waitFor(() => expect(document.documentElement.dataset.theme).toBe('light'))
+  expect(useShell.getState().theme).toBe('system')
+  expect(nativeTheme.themeSource).toBe('system')
+
+  async function consistent(theme: 'light' | 'dark') {
+    await vi.waitFor(() => {
+      expect(nativeTheme.themeSource).toBe(theme)
+      expect(setBackgroundColor).toHaveBeenLastCalledWith(theme)
+      expect(useShell.getState().theme).toBe(theme)
+      expect(useShell.getState().resolvedTheme).toBe(theme)
+      expect(document.documentElement.dataset.theme).toBe(theme)
+    })
+    expect(await window.sova.invoke('settings.get')).toMatchObject({ ok: true, data: { theme } })
+    expect(JSON.parse(await readFile(file, 'utf8')).theme).toBe(theme)
+  }
+  return {
+    selectTheme,
+    menuWrite,
+    response,
+    sender,
+    calls,
+    consistent,
+    file,
+    changeTheme,
+    useShell,
+  }
+}
+
+it('converges through the real main, preload and store when a menu notification races a page write', async () => {
+  const { selectTheme, menuWrite, response, sender, calls, consistent, changeTheme } =
+    await startDesktop()
+  const menu = selectTheme('light')
+  const page = changeTheme('dark')
+  await vi.waitFor(() => expect(calls.writes).toBe(1))
+  menuWrite.release()
+  await menu
+  expect(sender.send).toHaveBeenCalledWith('sova:menu-theme')
+  expect(calls.reads).toBe(1)
+  response.release()
+  await page
+  await vi.waitFor(() => expect(calls.reads).toBe(3))
+  await consistent('dark')
+  await selectTheme('light')
+  await consistent('light')
+})
+
+it('publishes the recovered disk theme when only the provider is updated after EACCES', async () => {
+  const { consistent, sender, file, useShell } = await startDesktop(true)
+  expect(await window.sova.invoke('settings.update', { activeProvider: 'deepseek' })).toMatchObject(
+    {
+      ok: true,
+      data: { activeProvider: 'deepseek', theme: 'dark' },
+    },
+  )
+  await consistent('dark')
+  expect(JSON.parse(await readFile(file, 'utf8')).activeProvider).toBe('deepseek')
+  expect(sender.send).toHaveBeenCalledExactlyOnceWith('sova:menu-theme')
+  expect(useShell.getState().themeError).toBe(false)
+})
+
+it('keeps the recovered disk theme and save error when rename fails after EACCES', async () => {
+  const { consistent, sender, calls, file, changeTheme, useShell } = await startDesktop(true)
+  const before = await readFile(file, 'utf8')
+  io.rename.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+  await changeTheme('light')
+  expect(calls.lastUpdate).toMatchObject({ ok: false, error: { code: 'STORAGE_ERROR' } })
+  await consistent('dark')
+  expect(await readFile(file, 'utf8')).toBe(before)
+  expect(sender.send).toHaveBeenCalledExactlyOnceWith('sova:menu-theme')
+  expect(useShell.getState().themeError).toBe(true)
+
+  await changeTheme('light')
+  await consistent('light')
+  expect(useShell.getState().themeError).toBe(false)
 })

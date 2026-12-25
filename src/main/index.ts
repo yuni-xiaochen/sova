@@ -20,6 +20,9 @@ function refreshBackground() {
 function applyTheme(theme: ThemeMode) {
   nativeTheme.themeSource = theme
   refreshBackground()
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send('sova:menu-theme')
+  }
 }
 
 function openWindow() {
@@ -68,15 +71,13 @@ function openWindow() {
 }
 
 async function start() {
-  const settings = await openSettings(app.getPath('userData'))
+  const settings = await openSettings(app.getPath('userData'), applyTheme)
   applyTheme((await settings.get()).theme)
   nativeTheme.on('updated', refreshBackground)
-  registerIpc(ipcMain, settings, () => win?.webContents, applyTheme)
+  registerIpc(ipcMain, settings, () => win?.webContents)
   installMenu(async (theme) => {
     try {
       await settings.update({ theme })
-      applyTheme(theme)
-      if (win && !win.isDestroyed()) win.webContents.send('sova:menu-theme')
     } catch {
       dialog.showErrorBox('sova', '无法保存主题设置')
     }
