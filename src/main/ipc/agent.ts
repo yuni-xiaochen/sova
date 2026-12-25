@@ -107,6 +107,11 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void | P
         if (session.turns.get(key) === record) {
           session.turns.delete(key)
           releaseIfEmpty(session)
+          throw error
+        }
+        // The turn was already cancelled (CANCELLED sent) or the sender was destroyed.
+        if (record.cancelled || record.terminalSent || session.turns.get(key) === undefined) {
+          return { sessionId, turnId }
         }
         throw error
       }

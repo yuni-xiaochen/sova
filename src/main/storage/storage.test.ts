@@ -26,16 +26,17 @@ describe('schema migrations and database pragmas', () => {
       expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
       expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
       expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
-      expect(db.pragma('user_version', { simple: true })).toBe(2)
+      expect(db.pragma('user_version', { simple: true })).toBe(3)
 
       const rows = db
         .prepare<unknown[], { version: number; name: string; applied_at: string }>(
           'SELECT version, name, applied_at FROM schema_migrations',
         )
         .all()
-      expect(rows).toHaveLength(2)
+      expect(rows).toHaveLength(3)
       expect(rows[0]).toMatchObject({ version: 1, name: 'initial_storage' })
       expect(rows[1]).toMatchObject({ version: 2, name: 'pending_secret_commits' })
+      expect(rows[2]).toMatchObject({ version: 3, name: 'pending_secret_commit_ids' })
       expect(rows.every((row) => Number.isFinite(Date.parse(row.applied_at)))).toBe(true)
 
       const tables = db
@@ -92,10 +93,10 @@ describe('schema migrations and database pragmas', () => {
     }
 
     const reopened = openDatabase(dbPath)
-    expect(reopened.pragma('user_version', { simple: true })).toBe(2)
+    expect(reopened.pragma('user_version', { simple: true })).toBe(3)
     expect(
       reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get(),
-    ).toEqual({ count: 2 })
+    ).toEqual({ count: 3 })
     reopened.close()
   })
 
@@ -187,6 +188,7 @@ describe('repository spaces, documents and PDF inspection', () => {
 
     expect(repository.deleteSpace({ spaceId: space.id, cascadeDocuments: true })).toEqual({
       deletedId: space.id,
+      deletedDocumentIds: [imported.document.id],
     })
     expect(repository.listSpaces().map((item) => item.id)).toEqual([other.id])
     expect(repository.listDocuments({})).toEqual([])
@@ -330,6 +332,7 @@ describe('repository cascades', () => {
     await expectCode(() => repository.deleteSpace({ spaceId: space.id }), 'CONFLICT')
     expect(repository.deleteSpace({ spaceId: space.id, cascadeDocuments: true })).toEqual({
       deletedId: space.id,
+      deletedDocumentIds: [doc.id],
     })
     expect(repository.listHighlightsByDocument({ documentId: doc.id })).toEqual([])
     expect(repository.listCards({})[0]!.source).toBeUndefined()

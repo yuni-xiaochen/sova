@@ -180,18 +180,18 @@ export class StorageRepository {
 
   deleteSpace(input: { spaceId: string; cascadeDocuments?: boolean }) {
     return this.run(() => {
-      const space = this.getSpaceRow(input.spaceId)
-      if (!space) throw notFound('Space not found')
-      const children = this.db
-        .prepare<unknown[], { id: string }>('SELECT id FROM documents WHERE space_id = ?')
-        .all(input.spaceId)
-      if (children.length > 0 && input.cascadeDocuments !== true) {
-        throw new RequestError({ code: 'CONFLICT', message: 'Space contains documents' })
-      }
       const remove = this.db.transaction(() => {
-        if (children.length > 0) {
-          const ids = children.map((child) => child.id)
-          const placeholders = ids.map(() => '?').join(', ')
+        const space = this.getSpaceRow(input.spaceId)
+        if (!space) throw notFound('Space not found')
+        const children = this.db
+          .prepare<unknown[], { id: string }>('SELECT id FROM documents WHERE space_id = ?')
+          .all(input.spaceId)
+        if (children.length > 0 && input.cascadeDocuments !== true) {
+          throw new RequestError({ code: 'CONFLICT', message: 'Space contains documents' })
+        }
+        const deletedDocumentIds = children.map((child) => child.id)
+        if (deletedDocumentIds.length > 0) {
+          const placeholders = deletedDocumentIds.map(() => '?').join(', ')
           this.db
             .prepare(
               `UPDATE cards
@@ -199,14 +199,16 @@ export class StorageRepository {
                    source_quote = NULL, source_highlight_id = NULL
                WHERE source_document_id IN (${placeholders})`,
             )
-            .run(...ids)
-          this.db.prepare(`DELETE FROM highlights WHERE document_id IN (${placeholders})`).run(...ids)
+            .run(...deletedDocumentIds)
+          this.db
+            .prepare(`DELETE FROM highlights WHERE document_id IN (${placeholders})`)
+            .run(...deletedDocumentIds)
           this.db.prepare('DELETE FROM documents WHERE space_id = ?').run(input.spaceId)
         }
         this.db.prepare('DELETE FROM spaces WHERE id = ?').run(input.spaceId)
+        return { deletedId: input.spaceId, deletedDocumentIds }
       })
-      remove()
-      return { deletedId: input.spaceId }
+      return remove()
     })
   }
 
@@ -680,9 +682,10 @@ export class StorageRepository {
     }
   }
 
-  stageSecretCommit(settingsHash: string, ops: SecretCommitOp[]) {
+  stageSecretCommit(settingsHash: string, commitId: string, ops: SecretCommitOp[]) {
     this.run(() => {
       if (typeof settingsHash !== 'string' || !settingsHash) invalid()
+      if (typeof commitId !== 'string' || !commitId) invalid()
       if (!Array.isArray(ops)) invalid()
       const encoded = ops.map((op) => {
         if (!op || typeof op.providerId !== 'string' || !op.providerId) invalid()
@@ -697,14 +700,35 @@ export class StorageRepository {
       })
       this.db
         .prepare(
-          `INSERT INTO pending_secret_commits (id, settings_hash, ops_json, created_at)
-           VALUES (1, ?, ?, ?)
+          `INSERT INTO pending_secret_commits (id, settings_hash, ops_json, commit_id, created_at)
+           VALUES (1, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              settings_hash = excluded.settings_hash,
              ops_json = excluded.ops_json,
+             commit_id = excluded.commit_id,
              created_at = excluded.created_at`,
         )
-        .run(settingsHash, JSON.stringify(encoded), new Date().toISOString())
+        .run(settingsHash, JSON.stringify(encoded), commitId, new Date().toISOString())
+    })
+  }
+
+  hasPendingSecretCommit(): boolean {
+    return this.run(() => {
+      const row = this.db
+        .prepare<unknown[], { found: number }>(
+          'SELECT 1 AS found FROM pending_secret_commits WHERE id = 1',
+        )
+        .get()
+      return row !== undefined
+    })
+  }
+
+  abortPendingSecretCommit(commitId: string) {
+    this.run(() => {
+      if (typeof commitId !== 'string' || !commitId) invalid()
+      this.db
+        .prepare('DELETE FROM pending_secret_commits WHERE id = 1 AND commit_id = ?')
+        .run(commitId)
     })
   }
 

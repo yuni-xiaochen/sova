@@ -6,7 +6,7 @@ import { openSettings } from '../ipc/settings.ts'
 import { createStorageSecretStore, type ProviderSecretStore } from './secrets.ts'
 import { createClient, expectCode, fakeCipher, workspace } from './test-harness.ts'
 
-const io = vi.hoisted(() => ({ writeFile: vi.fn(), rename: vi.fn() }))
+const io = vi.hoisted(() => ({ writeFile: vi.fn(), rename: vi.fn(), readFile: vi.fn() }))
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
@@ -14,12 +14,15 @@ vi.mock('node:fs/promises', async (original) => {
     ...fs,
     writeFile: io.writeFile.mockImplementation(fs.writeFile),
     rename: io.rename.mockImplementation(fs.rename),
+    readFile: io.readFile.mockImplementation(fs.readFile),
   }
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   io.writeFile.mockClear()
   io.rename.mockClear()
+  io.readFile.mockClear()
 })
 
 function deferred() {
@@ -166,8 +169,8 @@ describe('atomic settings and secret commit staging', () => {
     let armed = false
     const crashingStore: ProviderSecretStore = {
       ...realStore,
-      stageCommit: async (settingsHash, ops) => {
-        await realStore.stageCommit(settingsHash, ops)
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
         armed = true
       },
       finalizeCommit: async (settingsHash) => {
@@ -257,5 +260,93 @@ describe('atomic settings and secret commit staging', () => {
     expect(state.pending).toEqual([])
     expect(await settings.getProviderApiKey('deepseek')).toBe('sk-drain')
     await expectCode(() => settings.update({ theme: 'light' }), 'STORAGE_ERROR')
+  })
+
+  it('keeps the previous secret when a same-millisecond key-only rename fails', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const settings = await openSettings(dir, undefined, {
+      cipher,
+      secrets: createStorageSecretStore(client),
+    })
+    await settings.update({ providers: { deepseek: { apiKey: 'sk-first' } } })
+    const first = await diskState(dir)
+    expect(first.pending).toEqual([])
+    expect(first.secrets).toHaveLength(1)
+    const firstDisk = first.disk
+
+    io.rename.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    await expectCode(
+      () => settings.update({ providers: { deepseek: { apiKey: 'sk-second' } } }),
+      'STORAGE_ERROR',
+    )
+    const after = await diskState(dir)
+    expect(after.disk).toBe(firstDisk)
+    expect(after.pending).toEqual([])
+    expect(after.secrets).toHaveLength(1)
+    expect(after.secrets[0]!.encrypted_key).toEqual(first.secrets[0]!.encrypted_key)
+    expect(await settings.getProviderApiKey('deepseek')).toBe('sk-first')
+    const current = await settings.get()
+    expect(current.providers.deepseek.hasApiKey).toBe(true)
+  })
+
+  it('does not delete pending secret commits while settings.json is unreadable', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    let armed = false
+    let broken = true
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    const settings = await openSettings(dir, undefined, {
+      cipher,
+      secrets: crashingStore,
+    })
+    await expectCode(
+      () =>
+        settings.update({
+          theme: 'dark',
+          providers: { deepseek: { apiKey: 'sk-unreadable', model: 'new-model' } },
+        }),
+      'STORAGE_ERROR',
+    )
+    const crashed = await diskState(dir)
+    expect(crashed.pending).toHaveLength(1)
+    expect(crashed.secrets).toEqual([])
+
+    io.readFile.mockRejectedValueOnce(Object.assign(new Error('io'), { code: 'EIO' }))
+    expect((await settings.get()).providers.deepseek.hasApiKey).toBe(false)
+    expect((await diskState(dir)).pending).toHaveLength(1)
+
+    io.readFile.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+    expect(await settings.getProviderApiKey('deepseek')).toBeUndefined()
+    expect((await diskState(dir)).pending).toHaveLength(1)
+    expect((await diskState(dir)).secrets).toEqual([])
+
+    broken = false
+    const recovered = await settings.get()
+    expect(recovered.providers.deepseek.hasApiKey).toBe(true)
+    expect(await settings.getProviderApiKey('deepseek')).toBe('sk-unreadable')
+    const applied = await diskState(dir)
+    expect(applied.pending).toEqual([])
+    expect(applied.secrets).toHaveLength(1)
+    expect(await readFile(join(dir, 'settings.json'), 'utf8')).toBe(crashed.disk)
   })
 })

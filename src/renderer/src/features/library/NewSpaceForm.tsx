@@ -21,6 +21,7 @@ export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormP
   const alive = useRef(true)
 
   useEffect(() => {
+    alive.current = true
     return () => {
       alive.current = false
     }

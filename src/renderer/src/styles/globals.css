@@ -655,15 +655,12 @@ select.field {
   background: var(--accent-soft);
 }
 .virtual-list {
-  position: relative;
   width: 100%;
 }
-.virtual-row,
-.virtual-confirm {
-  position: absolute;
-  left: 0;
-  right: 0;
+.virtual-spacer {
+  width: 100%;
+  pointer-events: none;
 }
-.virtual-confirm {
-  z-index: 1;
+.virtual-row {
+  width: 100%;
 }

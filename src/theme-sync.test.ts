@@ -103,6 +103,8 @@ async function startDesktop(recoverDark = false) {
       setProviderSecret: async () => {},
       deleteProviderSecret: async () => {},
       stageSecretCommit: async () => {},
+      abortPendingSecretCommit: async () => {},
+      hasPendingSecretCommit: async () => false,
       finalizePendingSecretCommit: async () => true,
       reconcilePendingSecrets: async () => false,
       close: async () => {},
@@ -230,4 +232,11 @@ it('keeps the recovered disk theme and save error when rename fails after EACCES
   await changeTheme('light')
   await consistent('light')
   expect(useShell.getState().themeError).toBe(false)
+})
+
+it('keeps virtual sidebar rows in normal flow and wraps narrow confirm actions', async () => {
+  const css = await readFile('src/renderer/src/styles/globals.css', 'utf8')
+  expect(css).toContain('@container sidebar (max-width: 210px)')
+  expect(css).toMatch(/\.virtual-spacer\s*\{/)
+  expect(css).not.toMatch(/\.virtual-(?:row|confirm)[^{]*\{[^}]*position:\s*absolute/s)
 })

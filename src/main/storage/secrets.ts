@@ -16,8 +16,11 @@ export interface ProviderSecretStore {
   get(providerId: string): Promise<Buffer | undefined>
   set(providerId: string, encrypted: Buffer): Promise<void>
   delete(providerId: string): Promise<void>
-  /** Durably record the staged secret operations for a settings.json hash before rename. */
-  stageCommit(settingsHash: string, ops: SecretCommitOperation[]): Promise<void>
+  /** Durably record staged secret operations for a settings.json hash before rename. */
+  stageCommit(settingsHash: string, commitId: string, ops: SecretCommitOperation[]): Promise<void>
+  /** Remove an uncommitted staging row identified by commitId without applying it. */
+  abortCommit(commitId: string): Promise<void>
+  hasPendingCommit(): Promise<boolean>
   /** Atomically apply staged operations matching settingsHash and clear the staging row. */
   finalizeCommit(settingsHash: string): Promise<boolean>
   /** Apply a matching staged commit, or discard a stale one, based on the actual disk hash. */
@@ -47,6 +50,8 @@ export function createStorageSecretStore(
     | 'getProviderSecret'
     | 'deleteProviderSecret'
     | 'stageSecretCommit'
+    | 'abortPendingSecretCommit'
+    | 'hasPendingSecretCommit'
     | 'finalizePendingSecretCommit'
     | 'reconcilePendingSecrets'
   >,
@@ -57,11 +62,14 @@ export function createStorageSecretStore(
     get: (providerId) => storage.getProviderSecret(providerId),
     set: (providerId, encrypted) => storage.setProviderSecret(providerId, encrypted),
     delete: (providerId) => storage.deleteProviderSecret(providerId),
-    stageCommit: (settingsHash, ops) =>
+    stageCommit: (settingsHash, commitId, ops) =>
       storage.stageSecretCommit(
         settingsHash,
+        commitId,
         ops.map((op) => ({ providerId: op.providerId, encryptedKey: op.encryptedKey })),
       ),
+    abortCommit: (commitId) => storage.abortPendingSecretCommit(commitId),
+    hasPendingCommit: () => storage.hasPendingSecretCommit(),
     finalizeCommit: (settingsHash) => storage.finalizePendingSecretCommit(settingsHash),
     reconcile: (settingsHash) => storage.reconcilePendingSecrets(settingsHash),
   }

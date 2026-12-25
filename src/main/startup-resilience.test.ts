@@ -75,6 +75,8 @@ async function bootMain(options: { healthy?: boolean; failSettings?: boolean } =
     setProviderSecret: vi.fn(async () => {}),
     deleteProviderSecret: vi.fn(async () => {}),
     stageSecretCommit: vi.fn(async () => {}),
+    abortPendingSecretCommit: vi.fn(async () => {}),
+    hasPendingSecretCommit: vi.fn(async () => false),
     finalizePendingSecretCommit: vi.fn(async () => true),
   }
   class StorageFailure extends Error {

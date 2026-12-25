@@ -29,10 +29,14 @@ export interface SecretCommitOp {
   encryptedKey: Uint8Array | null
 }
 
+export interface DeleteSpaceStorageResult extends DeleteEntityResponse {
+  deletedDocumentIds: string[]
+}
+
 export interface StorageRpcApi {
   listSpaces(): Promise<CourseSpace[]>
   createSpace(request: CreateSpaceRequest): Promise<CourseSpace>
-  deleteSpace(request: DeleteSpaceRequest): Promise<DeleteEntityResponse>
+  deleteSpace(request: DeleteSpaceRequest): Promise<DeleteSpaceStorageResult>
   listDocuments(request: ListDocumentsRequest): Promise<StudyDocument[]>
   importPdf(request: ImportPdfRequest): Promise<ImportPdfResponse>
   updateDocumentProgress(request: UpdateDocumentProgressRequest): Promise<StudyDocument>
@@ -52,7 +56,9 @@ export interface StorageRpcApi {
   hasProviderSecret(providerId: string): Promise<boolean>
   listProviderSecrets(): Promise<string[]>
   deleteProviderSecret(providerId: string): Promise<void>
-  stageSecretCommit(settingsHash: string, ops: SecretCommitOp[]): Promise<void>
+  stageSecretCommit(settingsHash: string, commitId: string, ops: SecretCommitOp[]): Promise<void>
+  abortPendingSecretCommit(commitId: string): Promise<void>
+  hasPendingSecretCommit(): Promise<boolean>
   finalizePendingSecretCommit(settingsHash: string): Promise<boolean>
   reconcilePendingSecrets(settingsHash: string | null): Promise<boolean>
 }

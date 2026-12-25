@@ -68,8 +68,11 @@ if (typeof dbPath !== 'string' || !dbPath) {
       listProviderSecrets: async () => repository.listProviderSecrets(),
       deleteProviderSecret: async (providerId) =>
         repository.deleteProviderSecret(providerId),
-      stageSecretCommit: async (settingsHash, ops) =>
-        repository.stageSecretCommit(settingsHash, ops),
+      stageSecretCommit: async (settingsHash, commitId, ops) =>
+        repository.stageSecretCommit(settingsHash, commitId, ops),
+      abortPendingSecretCommit: async (commitId) =>
+        repository.abortPendingSecretCommit(commitId),
+      hasPendingSecretCommit: async () => repository.hasPendingSecretCommit(),
       finalizePendingSecretCommit: async (settingsHash) =>
         repository.finalizePendingSecretCommit(settingsHash),
       reconcilePendingSecrets: async (settingsHash) =>

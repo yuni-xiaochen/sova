@@ -71,6 +71,10 @@ export async function loadLibrary() {
     ])
     if (request !== libraryRequest) return
     if (!spacesResponse.ok || !documentsResponse.ok) {
+      if (startMutation !== useShell.getState().mutationVersion) {
+        useShell.setState({ status: 'ready' })
+        return
+      }
       useShell.setState({ status: 'error' })
       return
     }
@@ -117,6 +121,10 @@ export async function loadLibrary() {
     persistSelection(spaceId, documentId)
   } catch {
     if (request !== libraryRequest) return
+    if (startMutation !== useShell.getState().mutationVersion) {
+      useShell.setState({ status: 'ready' })
+      return
+    }
     useShell.setState({ status: 'error' })
   }
 }

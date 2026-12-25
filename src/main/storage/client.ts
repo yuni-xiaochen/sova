@@ -73,16 +73,20 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
     for (const entry of entries) entry.reject(error)
   }
 
+  function failWorker(worker: Worker, error: RequestError) {
+    if (currentWorker === worker) {
+      failAll(error)
+      currentWorker = undefined
+      if (state === 'open') state = 'failed'
+    }
+    void worker.terminate().catch(() => {})
+  }
+
   function attachWorker(worker: Worker) {
     worker.on('message', (message: StorageWorkerMessage) => {
       if (currentWorker !== worker) return
       if (message.type === 'fatal') {
-        failAll(new RequestError(message.error))
-        if (state === 'open') {
-          state = 'failed'
-          currentWorker = undefined
-          void worker.terminate().catch(() => {})
-        }
+        failWorker(worker, new RequestError(message.error))
         return
       }
       if (message.type !== 'response') return
@@ -95,21 +99,12 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
 
     worker.on('error', () => {
       if (currentWorker !== worker) return
-      failAll(unavailable('Storage worker failed'))
-      if (state === 'open') {
-        state = 'failed'
-        currentWorker = undefined
-        void worker.terminate().catch(() => {})
-      }
+      failWorker(worker, unavailable('Storage worker failed'))
     })
 
     worker.on('exit', () => {
       if (currentWorker !== worker) return
-      if (pending.size > 0) failAll(unavailable('Storage worker stopped'))
-      if (state === 'open') {
-        state = 'failed'
-        currentWorker = undefined
-      }
+      failWorker(worker, unavailable('Storage worker stopped'))
     })
   }
 
@@ -159,9 +154,8 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
     const settled = new Promise<void>((resolve) => {
       resolveSettled = resolve
     })
-    let rejectEntry!: (error: RequestError) => void
     const promise = new Promise<unknown>((resolve, reject) => {
-      const entry: PendingRequest = {
+      pending.set(id, {
         resolve: (value) => {
           resolve(value)
           resolveSettled()
@@ -171,21 +165,13 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
           resolveSettled()
         },
         settled,
-      }
-      rejectEntry = entry.reject
-      pending.set(id, entry)
+      })
     })
     const message: StorageMainMessage = { type: 'request', id, method, args }
     try {
       worker.postMessage(message)
     } catch {
-      pending.delete(id)
-      if (currentWorker === worker) {
-        currentWorker = undefined
-        state = 'failed'
-        void worker.terminate().catch(() => {})
-      }
-      rejectEntry(unavailable('Storage worker stopped'))
+      failWorker(worker, unavailable('Storage worker stopped'))
     }
     return promise as Promise<Awaited<ReturnType<StorageRpcApi[M]>>>
   }
@@ -222,7 +208,7 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
         try {
           worker.postMessage(message)
         } catch {
-          pending.delete(id)
+          failWorker(worker, unavailable('Storage worker stopped'))
           resolveClose()
         }
         const settled = await settleWithin(closeDone, remaining())
@@ -273,7 +259,10 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
     hasProviderSecret: (providerId) => call('hasProviderSecret', providerId),
     listProviderSecrets: () => call('listProviderSecrets'),
     deleteProviderSecret: (providerId) => call('deleteProviderSecret', providerId),
-    stageSecretCommit: (settingsHash, ops) => call('stageSecretCommit', settingsHash, ops),
+    stageSecretCommit: (settingsHash, commitId, ops) =>
+      call('stageSecretCommit', settingsHash, commitId, ops),
+    abortPendingSecretCommit: (commitId) => call('abortPendingSecretCommit', commitId),
+    hasPendingSecretCommit: () => call('hasPendingSecretCommit'),
     finalizePendingSecretCommit: (settingsHash) => call('finalizePendingSecretCommit', settingsHash),
     reconcilePendingSecrets: (settingsHash) => call('reconcilePendingSecrets', settingsHash),
     close,

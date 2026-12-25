@@ -170,4 +170,34 @@ describe('agent turn lifecycle during async page validation', () => {
     ])
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('resolves cancelled turns when requirePage later rejects', async () => {
+    vi.useFakeTimers()
+    const gate = deferred()
+    const agent = createAgent(() => gate.promise)
+    const view = sender()
+    const request = {
+      sessionId: 'doc-cancel',
+      turnId: 'turn-cancel',
+      role: 'tutor' as const,
+      prompt: '解释',
+      selection: { documentId: 'doc-cancel', page: 1, exactQuote: '原句' },
+    }
+    const starting = agent['agent.startTurn'](request, view as unknown as WebContents)
+    expect(
+      await agent['agent.cancelTurn'](request, view as unknown as WebContents),
+    ).toEqual({ turnId: request.turnId, cancelled: true })
+    gate.reject(new Error('document not found'))
+    await expect(starting).resolves.toEqual({
+      sessionId: request.sessionId,
+      turnId: request.turnId,
+    })
+    expect(view.send).toHaveBeenCalledExactlyOnceWith(
+      'agent.streamEvent',
+      expect.objectContaining({
+        event: expect.objectContaining({ type: 'turn.error', code: 'CANCELLED' }),
+      }),
+    )
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
 import { deleteDocument, loadLibrary } from './actions.ts'
@@ -551,8 +552,18 @@ describe('review regressions', () => {
     expect(container.querySelectorAll('.virtual-row').length).toBeLessThan(50)
     expect(screen.getByRole('button', { name: /^文档 001/ })).toBeVisible()
     expect(screen.queryByRole('button', { name: /^文档 300/ })).toBeNull()
+    const firstRow = screen.getByRole('button', { name: /^文档 001/ })
     fireEvent.click(screen.getByRole('button', { name: '删除文档 文档 001' }))
     const confirm = screen.getByRole('group', { name: '确认删除文档' })
+    const nextRow = screen.getByRole('button', { name: /^文档 002/ })
+    expect(firstRow.closest('.virtual-row')).toBe(confirm.closest('.virtual-row'))
+    expect(
+      firstRow.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      confirm.compareDocumentPosition(nextRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(container.querySelector('.virtual-confirm')).toBeNull()
     fireEvent.click(within(confirm).getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('group', { name: '确认删除文档' })).toBeNull()
   })
@@ -603,5 +614,173 @@ describe('review regressions', () => {
     expect(state.documents.map((doc) => doc.id)).toEqual(['d2', 'd3'])
     expect(state.documentId).toBe('d2')
     expect(state.importing).toBe(true)
+  })
+
+  it('unlocks the create form after StrictMode failures and succeeds on retry', async () => {
+    const ipc = setupIpc()
+    await act(async () => {
+      await loadLibrary()
+    })
+    let attempts = 0
+    ipc.routes['spaces.create'] = (request: any) => {
+      attempts++
+      if (attempts === 1) {
+        return { ok: false, error: { code: 'STORAGE_ERROR', message: 'failed' } }
+      }
+      return {
+        ok: true,
+        data: {
+          id: 's-strict',
+          name: request.name,
+          category: request.category,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      }
+    }
+    render(
+      <StrictMode>
+        <SidebarLibrary />
+      </StrictMode>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '新建空间' }))
+    const form = screen.getByRole('group', { name: '新建空间' })
+    fireEvent.change(within(form).getByLabelText('空间名称'), { target: { value: '严格模式' } })
+    await act(async () => {
+      fireEvent.click(within(form).getByRole('button', { name: /创建/ }))
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('创建空间失败')
+    const retryForm = screen.getByRole('group', { name: '新建空间' })
+    const retryButton = within(retryForm).getByRole('button', { name: /创建/ })
+    expect(retryButton).not.toBeDisabled()
+    expect(within(retryForm).getByLabelText('空间名称')).not.toBeDisabled()
+    await act(async () => {
+      fireEvent.click(retryButton)
+    })
+    await waitFor(() => expect(screen.queryByRole('group', { name: '新建空间' })).toBeNull())
+    expect(await screen.findByRole('button', { name: '严格模式' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(attempts).toBe(2)
+  })
+
+  it('remeasures the virtual window when preceding content changes height', async () => {
+    const docs = Array.from({ length: 300 }, (_, index) =>
+      document(`d${index + 1}`, 's1', `文档 ${String(index + 1).padStart(3, '0')}`, 1, 20),
+    )
+    setupIpc({ spaces: [space('s1', '大课程')], documents: docs })
+    let precedingHeight = 300
+    const scrollTop = 500
+    const rect = (top: number) =>
+      ({
+        top,
+        left: 0,
+        right: 0,
+        bottom: top,
+        width: 0,
+        height: 0,
+        x: 0,
+        y: 0,
+        toJSON() {
+          return this
+        },
+      }) as DOMRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.hasAttribute('data-library-scroll')) return rect(0)
+      if (this.classList.contains('virtual-list')) return rect(precedingHeight - scrollTop)
+      return rect(0)
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.hasAttribute('data-library-scroll') ? 200 : 0
+    })
+    let observerCallback: (() => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          observerCallback = () => callback([], {} as ResizeObserver)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const view = render(
+      <div data-library-scroll>
+        <SidebarLibrary />
+      </div>,
+    )
+    const scroller = view.container.querySelector('[data-library-scroll]') as HTMLElement
+    Object.defineProperty(scroller, 'scrollTop', {
+      value: scrollTop,
+      writable: true,
+      configurable: true,
+    })
+    await act(async () => {
+      await loadLibrary()
+    })
+    expect(screen.queryByRole('button', { name: /^文档 021/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /^文档 003/ })).toBeVisible()
+    expect((view.container.querySelector('.virtual-spacer') as HTMLElement).style.height).toBe(
+      '64px',
+    )
+    precedingHeight = 100
+    await act(async () => {
+      observerCallback?.()
+    })
+    expect(screen.getByRole('button', { name: /^文档 021/ })).toBeVisible()
+    expect((view.container.querySelector('.virtual-spacer') as HTMLElement).style.height).toBe(
+      '256px',
+    )
+  })
+
+  it('ignores stale load failures after a local mutation succeeds', async () => {
+    const ipc = setupIpc({
+      spaces: [space('s1', '课程')],
+      documents: [document('d1', 's1', '旧文档一'), document('d2', 's1', '旧文档二')],
+    })
+    await renderLoaded()
+    const spacesGate = deferred<any>()
+    const docsGate = deferred<any>()
+    ipc.routes['spaces.list'] = () => spacesGate.promise
+    ipc.routes['documents.list'] = () => docsGate.promise
+    let pendingLoad!: Promise<void>
+    act(() => {
+      pendingLoad = loadLibrary()
+    })
+    await act(async () => {
+      await deleteDocument('d1')
+    })
+    await act(async () => {
+      spacesGate.resolve({ ok: false, error: { code: 'STORAGE_ERROR', message: 'failed' } })
+      docsGate.resolve({ ok: false, error: { code: 'STORAGE_ERROR', message: 'failed' } })
+      await pendingLoad
+    })
+    expect(useShell.getState().status).toBe('ready')
+    expect(useShell.getState().documents.map((doc) => doc.id)).toEqual(['d2'])
+
+    const rejectSpaces = deferred<any>()
+    const rejectDocs = deferred<any>()
+    ipc.routes['spaces.list'] = () => rejectSpaces.promise
+    ipc.routes['documents.list'] = () => rejectDocs.promise
+    let rejectedLoad!: Promise<void>
+    act(() => {
+      rejectedLoad = loadLibrary()
+    })
+    await act(async () => {
+      await deleteDocument('d2')
+    })
+    await act(async () => {
+      rejectSpaces.reject(new Error('network down'))
+      rejectDocs.reject(new Error('network down'))
+      await rejectedLoad
+    })
+    expect(useShell.getState().status).toBe('ready')
+    expect(useShell.getState().documents).toEqual([])
   })
 })

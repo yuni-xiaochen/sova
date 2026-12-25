@@ -527,3 +527,44 @@ it('accepts only local HTTP development origins', () => {
     expect(() => developmentEntry(input)).toThrow()
   }
 })
+
+it('cancels active turns for every document deleted by a cascading space delete', async () => {
+  const { invoke, send, dir } = await host()
+  const space = (await invoke('spaces.create', { name: '级联', category: 'course' })).data
+  const pdfA = join(dir, 'cascade-a.pdf')
+  const pdfB = join(dir, 'cascade-b.pdf')
+  await writeFile(pdfA, makePdf(2))
+  await writeFile(pdfB, Buffer.concat([makePdf(2), Buffer.from('%%DIFFERENT\n')]))
+  const docA = (await invoke('documents.importPdf', { spaceId: space.id, filePath: pdfA })).data
+    .document
+  const docB = (await invoke('documents.importPdf', { spaceId: space.id, filePath: pdfB })).data
+    .document
+  vi.useFakeTimers()
+  const turns = [
+    { sessionId: docA.id, turnId: 'turn-a', documentId: docA.id },
+    { sessionId: docB.id, turnId: 'turn-b', documentId: docB.id },
+  ]
+  for (const turn of turns) {
+    expect(
+      await invoke('agent.startTurn', {
+        sessionId: turn.sessionId,
+        turnId: turn.turnId,
+        role: 'tutor',
+        prompt: '解释',
+        selection: { documentId: turn.documentId, page: 1, exactQuote: '原文' },
+      }),
+    ).toMatchObject({ ok: true })
+  }
+  send.mockClear()
+  const deleted = await invoke('spaces.delete', { spaceId: space.id, cascadeDocuments: true })
+  expect(deleted).toEqual({ ok: true, data: { deletedId: space.id } })
+  const terminal = send.mock.calls
+    .map(([, payload]) => payload.event)
+    .filter((event) => event.type === 'turn.error')
+  expect(terminal.map((event) => event.turnId).sort()).toEqual(['turn-a', 'turn-b'])
+  expect(terminal.every((event) => event.code === 'CANCELLED')).toBe(true)
+  const emitted = send.mock.calls.length
+  vi.runAllTimers()
+  expect(send.mock.calls.length).toBe(emitted)
+  expect((await invoke('documents.list', {})).data).toEqual([])
+})

@@ -14,15 +14,12 @@ export function createStorageHandlers(
     'spaces.list': () => storage.listSpaces(),
     'spaces.create': (request) => storage.createSpace(request),
     'spaces.delete': async (request) => {
-      const documents =
-        request.cascadeDocuments === true
-          ? await storage.listDocuments({ spaceId: request.spaceId })
-          : []
       const result = await storage.deleteSpace(request)
-      if (documents.length > 0) {
-        dependencies.onDocumentsDeleted?.(documents.map((document) => document.id))
+      const deletedDocumentIds = result.deletedDocumentIds ?? []
+      if (deletedDocumentIds.length > 0) {
+        dependencies.onDocumentsDeleted?.(deletedDocumentIds)
       }
-      return result
+      return { deletedId: result.deletedId }
     },
     'documents.list': (request) => storage.listDocuments(request),
     'documents.importPdf': async (request) => {

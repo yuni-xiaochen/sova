@@ -35,7 +35,6 @@ type ConfirmTarget = { type: 'space' | 'document'; id: string } | null
 
 const VIRTUAL_THRESHOLD = 40
 const DOC_ROW_HEIGHT = 32
-const CONFIRM_HEIGHT = 110
 const OVERSCAN = 4
 const DEFAULT_VIEWPORT = 600
 
@@ -211,6 +210,7 @@ function VirtualDocumentList({
   items,
   confirmDocId,
   pending,
+  layoutSignal,
   onRequestDelete,
   onConfirmDelete,
   onCancelDelete,
@@ -218,6 +218,7 @@ function VirtualDocumentList({
   items: StudyDocument[]
   confirmDocId?: string
   pending: boolean
+  layoutSignal: string
   onRequestDelete: (doc: StudyDocument) => void
   onConfirmDelete: (doc: StudyDocument) => void
   onCancelDelete: () => void
@@ -228,7 +229,6 @@ function VirtualDocumentList({
     height: DEFAULT_VIEWPORT,
     listTop: 0,
   })
-  const confirmIndex = confirmDocId ? items.findIndex((doc) => doc.id === confirmDocId) : -1
 
   const measure = useCallback(() => {
     const el = listRef.current
@@ -252,81 +252,66 @@ function VirtualDocumentList({
   useLayoutEffect(() => {
     measure()
     const el = listRef.current
-    const scroller = el?.closest('[data-library-scroll]') as HTMLElement | null
+    if (!el) return
+    const scroller = el.closest('[data-library-scroll]') as HTMLElement | null
     scroller?.addEventListener('scroll', measure, { passive: true })
     window.addEventListener('resize', measure)
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => measure())
+      const observed = new Set<Element>()
+      const observe = (node: Element | null) => {
+        if (!node || observed.has(node)) return
+        observed.add(node)
+        observer?.observe(node)
+      }
+      observe(scroller)
+      observe(el)
+      observe(el.parentElement)
+      const root = el.closest('.library')
+      if (root) {
+        observe(root)
+        for (const child of root.children) observe(child)
+      }
+    }
     return () => {
       scroller?.removeEventListener('scroll', measure)
       window.removeEventListener('resize', measure)
+      observer?.disconnect()
     }
-  }, [measure])
+  }, [measure, layoutSignal, items.length, confirmDocId])
 
   useEffect(() => {
     measure()
-  }, [measure, items.length, confirmIndex])
+  }, [measure, items.length, confirmDocId, layoutSignal])
 
-  const offsetOf = (index: number) =>
-    index * DOC_ROW_HEIGHT + (confirmIndex >= 0 && index > confirmIndex ? CONFIRM_HEIGHT : 0)
   const relativeTop = viewport.scrollTop - viewport.listTop
   const low = relativeTop - OVERSCAN * DOC_ROW_HEIGHT
   const high = relativeTop + viewport.height + OVERSCAN * DOC_ROW_HEIGHT
-  let lo = 0
-  let hi = items.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (offsetOf(mid) + DOC_ROW_HEIGHT <= low) lo = mid + 1
-    else hi = mid
-  }
-  const start = lo
-  lo = start
-  hi = items.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (offsetOf(mid) < high) lo = mid + 1
-    else hi = mid
-  }
-  const end = Math.min(items.length, Math.max(start, lo))
-  const totalHeight = items.length * DOC_ROW_HEIGHT + (confirmIndex >= 0 ? CONFIRM_HEIGHT : 0)
-  const confirmDoc = confirmIndex >= 0 ? items[confirmIndex] : undefined
+  const start = Math.max(
+    0,
+    Math.min(items.length, Math.floor(low / DOC_ROW_HEIGHT)),
+  )
+  const end = Math.max(start, Math.min(items.length, Math.ceil(high / DOC_ROW_HEIGHT)))
+  const topHeight = start * DOC_ROW_HEIGHT
+  const bottomHeight = Math.max(0, items.length - end) * DOC_ROW_HEIGHT
 
   return (
-    <div
-      ref={listRef}
-      className="virtual-list"
-      data-virtualized="true"
-      style={{ height: totalHeight }}
-    >
-      {items.slice(start, end).map((doc, offset) => {
-        const index = start + offset
-        return (
-          <div
-            key={doc.id}
-            className="virtual-row"
-            style={{ top: offsetOf(index), height: DOC_ROW_HEIGHT }}
-          >
-            <DocumentRow
-              doc={doc}
-              confirming={false}
-              pending={pending}
-              onRequestDelete={() => onRequestDelete(doc)}
-              onConfirmDelete={() => onConfirmDelete(doc)}
-              onCancelDelete={onCancelDelete}
-            />
-          </div>
-        )
-      })}
-      {confirmDoc && confirmIndex >= start && confirmIndex < end && (
-        <div
-          className="virtual-confirm"
-          style={{ top: offsetOf(confirmIndex) + DOC_ROW_HEIGHT }}
-        >
-          <DocumentConfirm
+    <div ref={listRef} className="virtual-list" data-virtualized="true">
+      <div className="virtual-spacer" style={{ height: topHeight }} aria-hidden="true" />
+      {items.slice(start, end).map((doc) => (
+        <div key={doc.id} className="virtual-row">
+          <DocumentRow
+            doc={doc}
+            confirming={confirmDocId === doc.id}
             pending={pending}
-            onConfirm={() => onConfirmDelete(confirmDoc)}
-            onCancel={onCancelDelete}
+            onRequestDelete={() => onRequestDelete(doc)}
+            onConfirmDelete={() => onConfirmDelete(doc)}
+            onCancelDelete={onCancelDelete}
           />
         </div>
-      )}
+      ))}
+      <div className="virtual-spacer" style={{ height: bottomHeight }} aria-hidden="true" />
     </div>
   )
 }
@@ -337,6 +322,8 @@ export function SidebarLibrary() {
   const documents = useShell((s) => s.documents)
   const spaceId = useShell((s) => s.spaceId)
   const importing = useShell((s) => s.importing)
+  const hasNotice = useShell((s) => Boolean(s.notice))
+  const hasError = useShell((s) => Boolean(s.actionError))
   const [creating, setCreating] = useState(false)
   const [formInstance, setFormInstance] = useState(0)
   const [formBusy, setFormBusy] = useState(false)
@@ -382,6 +369,14 @@ export function SidebarLibrary() {
   const items = spaceId ? (documentsBySpace.get(spaceId) ?? []) : []
   const selectedSpace = spaces.find((space) => space.id === spaceId)
   const confirmDocId = confirm?.type === 'document' ? confirm.id : undefined
+  const layoutSignal = [
+    spaces.length,
+    hasNotice ? 1 : 0,
+    hasError ? 1 : 0,
+    creating ? 1 : 0,
+    formBusy ? 1 : 0,
+    spaceId ?? '',
+  ].join(':')
 
   function openForm() {
     if (formBusy) return
@@ -526,6 +521,7 @@ export function SidebarLibrary() {
               items={items}
               confirmDocId={confirmDocId}
               pending={pendingDelete}
+              layoutSignal={layoutSignal}
               onRequestDelete={(doc) => setConfirm({ type: 'document', id: doc.id })}
               onConfirmDelete={(doc) => void confirmDeleteDocument(doc)}
               onCancelDelete={() => setConfirm(null)}

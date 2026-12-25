@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { createStorageClient } from './client.ts'
 
-const fake = vi.hoisted(() => ({ instances: [], behavior: null }))
+const fake = vi.hoisted(() => ({ instances: [], behavior: null, throwNextRequest: false }))
 
 type FakeBehavior = (message: any, worker: FakeWorkerLike) => void
 
@@ -16,7 +16,11 @@ interface FakeWorkerLike extends EventEmitter {
 vi.mock('node:worker_threads', async (original) => {
   const actual = await original<typeof import('node:worker_threads')>()
   const { EventEmitter: Emitter } = await import('node:events')
-  const state = fake as { instances: FakeWorkerLike[]; behavior: FakeBehavior | null }
+  const state = fake as {
+    instances: FakeWorkerLike[]
+    behavior: FakeBehavior | null
+    throwNextRequest: boolean
+  }
   class FakeWorker extends Emitter implements FakeWorkerLike {
     messages: Record<string, unknown>[] = []
     behavior?: FakeBehavior
@@ -31,6 +35,10 @@ vi.mock('node:worker_threads', async (original) => {
     }
     postMessage(message: Record<string, unknown>) {
       this.messages.push(message)
+      if (state.throwNextRequest && message.type === 'request') {
+        state.throwNextRequest = false
+        throw new Error('port closed')
+      }
       ;(this.behavior ?? state.behavior)?.(message, this)
     }
   }
@@ -38,7 +46,11 @@ vi.mock('node:worker_threads', async (original) => {
 })
 
 describe('storage client shutdown bounds', () => {
-  const state = fake as { instances: FakeWorkerLike[]; behavior: FakeBehavior | null }
+  const state = fake as {
+    instances: FakeWorkerLike[]
+    behavior: FakeBehavior | null
+    throwNextRequest: boolean
+  }
 
   it('rejects hung requests, terminates the worker and resolves within the close timeout', async () => {
     state.instances.length = 0
@@ -110,5 +122,34 @@ describe('storage client shutdown bounds', () => {
     await expect(call).resolves.toEqual([])
     expect(worker).not.toBe(first)
     await client.close(50)
+  })
+
+  it('rejects every pending request and respawns when postMessage throws synchronously', async () => {
+    state.instances.length = 0
+    state.behavior = null
+    state.throwNextRequest = false
+    const client = createStorageClient({ dbPath: ':memory:' })
+    const first = state.instances[0]!
+    const pendingA = client.listSpaces()
+    const capturedA = pendingA.catch((error) => error)
+    state.throwNextRequest = true
+    const pendingB = client.listSpaces()
+    const capturedB = pendingB.catch((error) => error)
+    expect(await capturedA).toMatchObject({ error: { code: 'STORAGE_ERROR' } })
+    expect(await capturedB).toMatchObject({ error: { code: 'STORAGE_ERROR' } })
+    expect(first.terminated).toBe(true)
+
+    state.behavior = (message, target) => {
+      if (message.type === 'request') {
+        target.emit('message', { type: 'response', id: message.id, ok: true, result: [] })
+      }
+      if (message.type === 'close') {
+        target.emit('message', { type: 'response', id: message.id, ok: true, result: null })
+      }
+    }
+    const next = client.listSpaces()
+    expect(state.instances).toHaveLength(2)
+    await expect(next).resolves.toEqual([])
+    await client.close(100)
   })
 })

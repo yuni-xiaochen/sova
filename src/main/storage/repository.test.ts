@@ -310,4 +310,29 @@ describe('PDF import consistency and streaming boundaries', () => {
     )
     expect((await inspectPdf(splitPage)).pageCount).toBe(1)
   })
+
+  it('handles arbitrarily long whitespace between /Type and /Page across chunks', async () => {
+    const dir = await workspace()
+    const boundary = 64 * 1024
+    const header = '%PDF-1.4\n'
+    const first =
+      header + 'X'.repeat(boundary - header.length - 50) + '/Type'
+    const content =
+      first +
+      ' '.repeat(3000) +
+      '/Page\n' +
+      '/Type' +
+      ' '.repeat(2500) +
+      '/Page>\n%%EOF\n'
+    const longPage = join(dir, 'long-whitespace.pdf')
+    await writeFile(longPage, Buffer.from(content, 'latin1'))
+    expect((await inspectPdf(longPage)).pageCount).toBe(2)
+
+    const longTree = join(dir, 'long-tree-whitespace.pdf')
+    await writeFile(
+      longTree,
+      Buffer.from('%PDF-1.4\n/Type' + ' '.repeat(4096) + '/Pages /Count 7 >>\n%%EOF\n', 'latin1'),
+    )
+    expect((await inspectPdf(longTree)).pageCount).toBe(7)
+  })
 })

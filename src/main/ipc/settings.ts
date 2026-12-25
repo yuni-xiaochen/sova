@@ -38,6 +38,8 @@ const emptySecrets: ProviderSecretStore = {
   set: async () => {},
   delete: async () => {},
   stageCommit: async () => {},
+  abortCommit: async () => {},
+  hasPendingCommit: async () => false,
   finalizeCommit: async () => true,
   reconcile: async () => false,
 }
@@ -74,7 +76,9 @@ function merge(current: AppSettings, patch: UpdateSettingsRequest): AppSettings 
     // Persisted flags are never authoritative; responses derive them from provider_secrets.
     target.hasApiKey = false
   }
-  next.updatedAt = new Date().toISOString()
+  const previousTime = Date.parse(current.updatedAt)
+  const nextTime = Math.max(Date.now(), Number.isFinite(previousTime) ? previousTime + 1 : 0)
+  next.updatedAt = new Date(nextTime).toISOString()
   return next
 }
 
@@ -112,9 +116,15 @@ async function backupCorrupt(file: string) {
   await unlink(file)
 }
 
+type DiskState =
+  | { kind: 'readable'; hash: string }
+  | { kind: 'missing' }
+  | { kind: 'corrupt' }
+  | { kind: 'unreadable' }
+
 interface LoadedSettings {
   settings: AppSettings
-  hash: string | null
+  disk: DiskState
 }
 
 async function load(file: string): Promise<LoadedSettings> {
@@ -122,7 +132,9 @@ async function load(file: string): Promise<LoadedSettings> {
   try {
     raw = await readFile(file, 'utf8')
   } catch (error) {
-    if (hasCode(error, 'ENOENT')) return { settings: defaults(), hash: null }
+    if (hasCode(error, 'ENOENT')) {
+      return { settings: defaults(), disk: { kind: 'missing' } }
+    }
     throw error
   }
   let saved: unknown
@@ -133,13 +145,19 @@ async function load(file: string): Promise<LoadedSettings> {
   }
   if (!validSettings(saved)) {
     await backupCorrupt(file)
-    return { settings: defaults(), hash: null }
+    return { settings: defaults(), disk: { kind: 'corrupt' } }
   }
   const settings = saved as AppSettings
   return {
     settings: { ...merge(defaults(), settings), updatedAt: settings.updatedAt },
-    hash: sha256(raw),
+    disk: { kind: 'readable', hash: sha256(raw) },
   }
+}
+
+function reconcileValue(disk: DiskState): string | null | undefined {
+  if (disk.kind === 'readable') return disk.hash
+  if (disk.kind === 'unreadable') return undefined
+  return null
 }
 
 interface KeyUpdate {
@@ -198,18 +216,23 @@ export async function openSettings(
   const tmpFile = file + '.tmp'
   const cipher = dependencies?.cipher ?? unavailableCipher
   const secrets = dependencies?.secrets ?? emptySecrets
-  let readFailed = false
-  const initial = await load(file).catch(() => {
-    readFailed = true
-    return { settings: defaults(), hash: null }
-  })
-  let current = initial.settings
-  let diskHash = initial.hash
+  let current: AppSettings
+  let disk: DiskState
+  let verifyDisk = false
+  try {
+    const loaded = await load(file)
+    current = loaded.settings
+    disk = loaded.disk
+  } catch {
+    current = defaults()
+    disk = { kind: 'unreadable' }
+  }
 
-  if (!readFailed) {
+  if (disk.kind !== 'unreadable') {
+    const value = reconcileValue(disk) ?? null
     await Promise.race([
       Promise.resolve()
-        .then(() => secrets.reconcile(diskHash))
+        .then(() => secrets.reconcile(value))
         .catch(() => false),
       delay(400),
     ])
@@ -219,6 +242,41 @@ export async function openSettings(
     const previous = current.theme
     current = next
     if (next.theme !== previous) onThemeChange?.(next.theme)
+  }
+
+  async function recoverDisk(force = false): Promise<boolean> {
+    if (!force && disk.kind !== 'unreadable') return true
+    try {
+      const reloaded = await load(file)
+      publish(reloaded.settings)
+      disk = reloaded.disk
+      if (disk.kind !== 'unreadable') verifyDisk = false
+      return true
+    } catch {
+      // Still unreadable (EACCES/EIO): caller must not reconcile or mutate staging rows.
+      disk = { kind: 'unreadable' }
+      return false
+    }
+  }
+
+  async function recoverDiskForRead(): Promise<boolean> {
+    if (disk.kind !== 'unreadable' && !verifyDisk) return true
+    let pending = verifyDisk
+    if (!pending) {
+      try {
+        pending = await secrets.hasPendingCommit()
+      } catch {
+        return false
+      }
+    }
+    if (!pending) return false
+    return recoverDisk(true)
+  }
+
+  async function reconcileCurrentDisk() {
+    const value = reconcileValue(disk)
+    if (value === undefined) return false
+    return secrets.reconcile(value)
   }
 
   let pending = Promise.resolve()
@@ -241,7 +299,7 @@ export async function openSettings(
     async get() {
       await pending
       try {
-        await secrets.reconcile(diskHash)
+        if (await recoverDiskForRead()) await reconcileCurrentDisk()
         return withApiKeyFlags(current, new Set(await secrets.list()))
       } catch (error) {
         if (error instanceof RequestError) throw error
@@ -262,14 +320,11 @@ export async function openSettings(
         }))
         try {
           // Defaults are safe to display during I/O failure, never to overwrite unread data.
-          if (readFailed) {
-            const reloaded = await load(file)
-            publish(reloaded.settings)
-            diskHash = reloaded.hash
-            readFailed = false
+          if (!(await recoverDisk(true))) {
+            throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read settings' })
           }
           // Replay or discard a prior staged secret commit before any new write.
-          await secrets.reconcile(diskHash)
+          await reconcileCurrentDisk()
           const beforeIds = new Set(await secrets.list())
           const next = merge(current, patch)
           const nextJson = JSON.stringify(next)
@@ -278,14 +333,15 @@ export async function openSettings(
           if (ops.length === 0) {
             await writeFile(tmpFile, nextJson, 'utf8')
             await rename(tmpFile, file)
-            diskHash = nextHash
+            disk = { kind: 'readable', hash: nextHash }
             publish(next)
             return withApiKeyFlags(next, beforeIds)
           }
 
+          const commitId = randomUUID()
           await writeFile(tmpFile, nextJson, 'utf8')
           try {
-            await secrets.stageCommit(nextHash, ops)
+            await secrets.stageCommit(nextHash, commitId, ops)
           } catch (error) {
             await unlink(tmpFile).catch(() => {})
             throw error
@@ -296,13 +352,13 @@ export async function openSettings(
           } catch (error) {
             await unlink(tmpFile).catch(() => {})
             try {
-              await secrets.reconcile(diskHash)
+              await secrets.abortCommit(commitId)
             } catch {
               // A stale staging row is harmless; startup reconcile will discard it.
             }
             throw error
           }
-          diskHash = nextHash
+          disk = { kind: 'readable', hash: nextHash }
           publish(next)
           let finalized = false
           try {
@@ -317,6 +373,7 @@ export async function openSettings(
               finalized = false
             }
           }
+          verifyDisk = !finalized
           if (!finalized) {
             throw new RequestError({
               code: 'STORAGE_ERROR',
@@ -349,7 +406,7 @@ export async function openSettings(
       if (!providerIds.includes(providerId)) return undefined
       let encrypted: Buffer | undefined
       try {
-        await secrets.reconcile(diskHash)
+        if (await recoverDiskForRead()) await reconcileCurrentDisk()
         encrypted = await secrets.get(providerId)
       } catch {
         throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key' })

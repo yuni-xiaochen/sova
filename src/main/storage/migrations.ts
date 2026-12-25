@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 interface Migration {
   version: number
@@ -130,6 +130,13 @@ const MIGRATIONS: Migration[] = [
         ops_json TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+    `,
+  },
+  {
+    version: 3,
+    name: 'pending_secret_commit_ids',
+    sql: `
+      ALTER TABLE pending_secret_commits ADD COLUMN commit_id TEXT;
     `,
   },
 ]
