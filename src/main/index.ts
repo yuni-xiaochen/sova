@@ -1,11 +1,14 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } from 'electron'
+import type { OpenDialogOptions } from 'electron'
 import type { ThemeMode } from '../shared/ipc.ts'
 import { registerIpc } from './ipc/index.ts'
 import { openSettings } from './ipc/settings.ts'
 import { installMenu } from './menu.ts'
 import { developmentEntry } from './renderer-url.ts'
+import { createStorageClient } from './storage/client.ts'
+import { createElectronSecretCipher, createStorageSecretStore } from './storage/secrets.ts'
 
 let win: BrowserWindow | undefined
 
@@ -70,11 +73,56 @@ function openWindow() {
   })
 }
 
+async function choosePdfFile() {
+  const options: OpenDialogOptions = {
+    properties: ['openFile'],
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  }
+  const parent = win && !win.isDestroyed() ? win : undefined
+  const result = parent
+    ? await dialog.showOpenDialog(parent, options)
+    : await dialog.showOpenDialog(options)
+  if (result.canceled) return null
+  return result.filePaths[0] ?? null
+}
+
+function manageQuit(storage: ReturnType<typeof createStorageClient>) {
+  let storageClosed = false
+  let closing: Promise<void> | undefined
+  function beginClose() {
+    closing ??= storage.close().catch(() => {})
+    return closing
+  }
+  function finishQuit() {
+    void beginClose().finally(() => {
+      storageClosed = true
+      app.quit()
+    })
+  }
+  app.on('before-quit', (event) => {
+    if (storageClosed) return
+    event.preventDefault()
+    if (!closing) finishQuit()
+  })
+  app.on('will-quit', (event) => {
+    if (storageClosed) return
+    event.preventDefault()
+    if (!closing) finishQuit()
+  })
+}
+
 async function start() {
-  const settings = await openSettings(app.getPath('userData'), applyTheme)
+  const userData = app.getPath('userData')
+  const storage = createStorageClient({ dbPath: join(userData, 'sova.db') })
+  manageQuit(storage)
+  const cipher = createElectronSecretCipher(safeStorage)
+  const settings = await openSettings(userData, applyTheme, {
+    cipher,
+    secrets: createStorageSecretStore(storage),
+  })
   applyTheme((await settings.get()).theme)
   nativeTheme.on('updated', refreshBackground)
-  registerIpc(ipcMain, settings, () => win?.webContents)
+  registerIpc(ipcMain, settings, () => win?.webContents, storage, choosePdfFile)
   installMenu(async (theme) => {
     try {
       await settings.update({ theme })

@@ -13,6 +13,9 @@ interface ShellState {
   documents: StudyDocument[]
   spaceId?: string
   documentId?: string
+  importing: boolean
+  notice?: string
+  actionError?: string
 }
 
 export const useShell = create<ShellState>(() => ({
@@ -25,38 +28,11 @@ export const useShell = create<ShellState>(() => ({
   status: 'loading',
   spaces: [],
   documents: [],
+  importing: false,
 }))
 
 export function selectedDocument(state: ShellState) {
   return state.documents.find((doc) => doc.id === state.documentId)
-}
-
-export function selectSpace(spaceId: string) {
-  const first = useShell.getState().documents.find((doc) => doc.spaceId === spaceId)
-  useShell.setState({ spaceId, documentId: first?.id })
-}
-
-let libraryRequest = 0
-export async function loadLibrary() {
-  const request = ++libraryRequest
-  useShell.setState({ status: 'loading' })
-  const [spaces, documents] = await Promise.all([
-    window.sova.invoke('spaces.list'),
-    window.sova.invoke('documents.list', {}),
-  ])
-  if (request !== libraryRequest) return
-  if (!spaces.ok || !documents.ok) {
-    useShell.setState({ status: 'error' })
-    return
-  }
-  const spaceId = spaces.data[0]?.id
-  useShell.setState({
-    status: 'ready',
-    spaces: spaces.data,
-    documents: documents.data,
-    spaceId,
-    documentId: documents.data.find((doc) => doc.spaceId === spaceId)?.id,
-  })
 }
 
 function applyTheme(theme: ThemeMode, saved = false) {

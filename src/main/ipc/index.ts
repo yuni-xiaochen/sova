@@ -1,19 +1,23 @@
 import type { IpcMain, WebContents } from 'electron'
 import { IPC_INVOKE_CHANNELS, type IpcInvokeChannel } from '../../shared/ipc.ts'
+import type { StorageService } from '../storage/client.ts'
 import { createAgent } from './agent.ts'
-import { createLibrary } from './library.ts'
 import { type Handlers, RequestError, result } from './result.ts'
 import type { Settings } from './settings.ts'
+import { createStorageHandlers } from './storage.ts'
 import { parseRequest } from './validation.ts'
 
 export function registerIpc(
   ipc: Pick<IpcMain, 'handle'>,
   settings: Settings,
   contents: () => WebContents | undefined,
+  storage: StorageService,
+  choosePdfFile: () => Promise<string | null>,
 ) {
-  const { requirePage, ...library } = createLibrary()
+  const requirePage = (anchor: Parameters<StorageService['requirePage']>[0]) =>
+    storage.requirePage(anchor)
   const handlers: Handlers = {
-    ...library,
+    ...createStorageHandlers(storage, { choosePdfFile }),
     ...createAgent(requirePage),
     'settings.get': settings.get,
     'settings.update': (patch) => settings.update(patch),

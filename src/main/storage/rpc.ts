@@ -1,0 +1,77 @@
+import type { Highlight } from '../../shared/annotation.ts'
+import type { CourseSpace, DocumentAnchor, StudyDocument } from '../../shared/document.ts'
+import type {
+  CreateSpaceRequest,
+  DeleteDocumentRequest,
+  DeleteEntityResponse,
+  DeleteHighlightRequest,
+  DeleteSpaceRequest,
+  ImportPdfRequest,
+  ImportPdfResponse,
+  IpcError,
+  ListCardsRequest,
+  ListDocumentsRequest,
+  ListHighlightsByDocumentRequest,
+  SearchCardsRequest,
+  UpdateDocumentProgressRequest,
+  UpdateHighlightRequest,
+  CreateHighlightRequest,
+  CreateCardRequest,
+  UpdateCardRequest,
+  DeleteCardRequest,
+  CardSearchResult,
+} from '../../shared/ipc.ts'
+import type { KnowledgeCard } from '../../shared/knowledge.ts'
+
+export interface StorageRpcApi {
+  listSpaces(): Promise<CourseSpace[]>
+  createSpace(request: CreateSpaceRequest): Promise<CourseSpace>
+  deleteSpace(request: DeleteSpaceRequest): Promise<DeleteEntityResponse>
+  listDocuments(request: ListDocumentsRequest): Promise<StudyDocument[]>
+  importPdf(request: ImportPdfRequest): Promise<ImportPdfResponse>
+  updateDocumentProgress(request: UpdateDocumentProgressRequest): Promise<StudyDocument>
+  deleteDocument(request: DeleteDocumentRequest): Promise<DeleteEntityResponse>
+  requirePage(anchor: Pick<DocumentAnchor, 'documentId' | 'page'>): Promise<void>
+  listHighlightsByDocument(request: ListHighlightsByDocumentRequest): Promise<Highlight[]>
+  createHighlight(request: CreateHighlightRequest): Promise<Highlight>
+  updateHighlight(request: UpdateHighlightRequest): Promise<Highlight>
+  deleteHighlight(request: DeleteHighlightRequest): Promise<DeleteEntityResponse>
+  listCards(request: ListCardsRequest): Promise<KnowledgeCard[]>
+  searchCards(request: SearchCardsRequest): Promise<CardSearchResult[]>
+  createCard(request: CreateCardRequest): Promise<KnowledgeCard>
+  updateCard(request: UpdateCardRequest): Promise<KnowledgeCard>
+  deleteCard(request: DeleteCardRequest): Promise<DeleteEntityResponse>
+  setProviderSecret(providerId: string, encryptedKey: Uint8Array): Promise<void>
+  getProviderSecret(providerId: string): Promise<Uint8Array | undefined>
+  hasProviderSecret(providerId: string): Promise<boolean>
+  listProviderSecrets(): Promise<string[]>
+  deleteProviderSecret(providerId: string): Promise<void>
+}
+
+export type StorageMethod = keyof StorageRpcApi
+
+export interface StorageRpcRequestMessage {
+  type: 'request'
+  id: number
+  method: StorageMethod
+  args: unknown[]
+}
+
+export interface StorageRpcCloseMessage {
+  type: 'close'
+  id: number
+}
+
+export type StorageMainMessage = StorageRpcRequestMessage | StorageRpcCloseMessage
+
+export type StorageRpcResponseMessage =
+  | { type: 'response'; id: number; ok: true; result: unknown }
+  | { type: 'response'; id: number; ok: false; error: IpcError }
+
+export interface StorageRpcFatalMessage {
+  type: 'fatal'
+  error: IpcError
+}
+
+export type StorageWorkerMessage = StorageRpcResponseMessage | StorageRpcFatalMessage
+

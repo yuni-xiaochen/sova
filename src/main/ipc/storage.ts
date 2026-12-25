@@ -1,0 +1,43 @@
+import type { StorageService } from '../storage/client.ts'
+import { type Handlers, RequestError } from './result.ts'
+
+export interface StorageHandlerDependencies {
+  choosePdfFile: () => Promise<string | null>
+}
+
+export function createStorageHandlers(
+  storage: StorageService,
+  dependencies: StorageHandlerDependencies,
+) {
+  const handlers = {
+    'spaces.list': () => storage.listSpaces(),
+    'spaces.create': (request) => storage.createSpace(request),
+    'spaces.delete': (request) => storage.deleteSpace(request),
+    'documents.list': (request) => storage.listDocuments(request),
+    'documents.importPdf': async (request) => {
+      const spaces = await storage.listSpaces()
+      if (!spaces.some((space) => space.id === request.spaceId)) {
+        throw new RequestError({ code: 'NOT_FOUND', message: 'Space not found' })
+      }
+      let filePath = request.filePath
+      if (filePath === undefined) {
+        const chosen = await dependencies.choosePdfFile()
+        if (chosen === null) return null
+        filePath = chosen
+      }
+      return storage.importPdf({ ...request, filePath })
+    },
+    'documents.updateProgress': (request) => storage.updateDocumentProgress(request),
+    'documents.delete': (request) => storage.deleteDocument(request),
+    'highlights.listByDocument': (request) => storage.listHighlightsByDocument(request),
+    'highlights.create': (request) => storage.createHighlight(request),
+    'highlights.update': (request) => storage.updateHighlight(request),
+    'highlights.delete': (request) => storage.deleteHighlight(request),
+    'cards.list': (request) => storage.listCards(request),
+    'cards.search': (request) => storage.searchCards(request),
+    'cards.create': (request) => storage.createCard(request),
+    'cards.update': (request) => storage.updateCard(request),
+    'cards.delete': (request) => storage.deleteCard(request),
+  } satisfies Partial<Handlers>
+  return handlers
+}

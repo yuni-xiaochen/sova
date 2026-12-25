@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest'
+import { createRepository, expectCode, workspace, writePdf } from './test-harness.ts'
+
+describe('repository highlights, cards and cascades', () => {
+  it('enforces references and cleans up cross-entity state atomically', async () => {
+    const dir = await workspace()
+    const repository = createRepository(dir)
+    const space = repository.createSpace({ name: '数学', category: 'course' })
+    const { path: pdfA } = await writePdf(dir, 'a.pdf', 5, 'doc-a')
+    const { path: pdfB } = await writePdf(dir, 'b.pdf', 3, 'doc-b')
+    const docA = (await repository.importPdf({ spaceId: space.id, filePath: pdfA })).document
+    const docB = (await repository.importPdf({ spaceId: space.id, filePath: pdfB })).document
+
+    await expectCode(
+      () =>
+        repository.createHighlight({
+          anchor: { documentId: 'missing', page: 1, exactQuote: 'x' },
+          color: 'green',
+        }),
+      'NOT_FOUND',
+    )
+    await expectCode(
+      () =>
+        repository.createHighlight({
+          anchor: { documentId: docA.id, page: 6, exactQuote: 'x' },
+          color: 'green',
+        }),
+      'INVALID_INPUT',
+    )
+
+    const highlightA = repository.createHighlight({
+      anchor: {
+        documentId: docA.id,
+        page: 2,
+        exactQuote: '关键句',
+        prefix: '前文',
+        suffix: '后文',
+        startOffset: 10,
+        endOffset: 13,
+      },
+      color: 'green',
+      note: '备注',
+    })
+    expect(highlightA).toMatchObject({
+      anchor: {
+        documentId: docA.id,
+        page: 2,
+        exactQuote: '关键句',
+        prefix: '前文',
+        suffix: '后文',
+        startOffset: 10,
+        endOffset: 13,
+      },
+      color: 'green',
+      note: '备注',
+    })
+    const highlightB = repository.createHighlight({
+      anchor: { documentId: docB.id, page: 1, exactQuote: '另一句' },
+      color: 'rose',
+    })
+
+    await expectCode(
+      () =>
+        repository.createHighlight({
+          anchor: { documentId: docA.id, page: 1, exactQuote: 'x' },
+          color: 'blue' as never,
+        }),
+      'INVALID_INPUT',
+    )
+    await expectCode(
+      () =>
+        repository.createHighlight({
+          anchor: { documentId: docA.id, page: 1, exactQuote: 'x' },
+          color: 'yellow',
+          linkedCardId: 'missing',
+        }),
+      'NOT_FOUND',
+    )
+
+    const cardA = repository.createCard({
+      title: '卡片 A',
+      body: '内容 A',
+      tags: ['重点', '重点', ' 数学 '],
+      source: {
+        documentId: docA.id,
+        documentTitle: docA.title,
+        page: 2,
+        quote: '关键句',
+        highlightId: highlightA.id,
+      },
+    })
+    expect(cardA.tags).toEqual(['重点', '数学'])
+
+    await expectCode(
+      () =>
+        repository.createCard({
+          title: '坏来源',
+          body: 'x',
+          source: { documentId: 'missing', documentTitle: 'x', page: 1 },
+        }),
+      'NOT_FOUND',
+    )
+    await expectCode(
+      () =>
+        repository.createCard({
+          title: '越界',
+          body: 'x',
+          source: { documentId: docA.id, documentTitle: docA.title, page: 99 },
+        }),
+      'INVALID_INPUT',
+    )
+    await expectCode(
+      () =>
+        repository.createCard({
+          title: '跨文档高亮',
+          body: 'x',
+          source: {
+            documentId: docA.id,
+            documentTitle: docA.title,
+            page: 1,
+            highlightId: highlightB.id,
+          },
+        }),
+      'INVALID_INPUT',
+    )
+    await expectCode(
+      () =>
+        repository.createCard({
+          title: '缺高亮',
+          body: 'x',
+          source: {
+            documentId: docA.id,
+            documentTitle: docA.title,
+            page: 1,
+            highlightId: 'missing',
+          },
+        }),
+      'NOT_FOUND',
+    )
+    await expectCode(
+      () => repository.createCard({ title: 'x', body: 'y', relatedCardIds: ['missing'] }),
+      'NOT_FOUND',
+    )
+
+    const cardB = repository.createCard({
+      title: '卡片 B',
+      body: '内容 B',
+      relatedCardIds: [cardA.id, cardA.id],
+    })
+    expect(cardB.relatedCardIds).toEqual([cardA.id])
+    const cardC = repository.createCard({
+      title: '卡片 C',
+      body: '内容 C',
+      relatedCardIds: [cardA.id, cardB.id],
+    })
+
+    const linked = repository.updateHighlight({ highlightId: highlightA.id, linkedCardId: cardA.id })
+    expect(linked.linkedCardId).toBe(cardA.id)
+    const updatedNote = repository.updateHighlight({ highlightId: highlightA.id, note: null })
+    expect(updatedNote.note).toBeUndefined()
+    await expectCode(
+      () => repository.updateHighlight({ highlightId: highlightA.id, linkedCardId: 'missing' }),
+      'NOT_FOUND',
+    )
+    await expectCode(
+      () => repository.updateHighlight({ highlightId: 'missing', note: 'x' }),
+      'NOT_FOUND',
+    )
+
+    const selfRelated = repository.updateCard({
+      cardId: cardB.id,
+      relatedCardIds: [cardB.id, cardA.id, cardA.id],
+    })
+    expect(selfRelated.relatedCardIds).toEqual([cardA.id])
+    await expectCode(
+      () => repository.updateCard({ cardId: cardB.id, relatedCardIds: ['missing'] }),
+      'NOT_FOUND',
+    )
+    await expectCode(() => repository.updateCard({ cardId: 'missing', title: 'x' }), 'NOT_FOUND')
+
+    expect(repository.listCards({ documentId: docA.id }).map((card) => card.id)).toEqual([cardA.id])
+    expect(repository.listCards({ tag: '数学' }).map((card) => card.id)).toEqual([cardA.id])
+
+    repository.deleteHighlight({ highlightId: highlightA.id })
+    const afterHighlightDelete = repository.listCards({})
+    const cardARow = afterHighlightDelete.find((card) => card.id === cardA.id)!
+    expect(cardARow.source).toEqual({
+      documentId: docA.id,
+      documentTitle: docA.title,
+      page: 2,
+      quote: '关键句',
+    })
+    expect('highlightId' in cardARow.source!).toBe(false)
+
+    const highlightC = repository.createHighlight({
+      anchor: { documentId: docA.id, page: 1, exactQuote: '关联到卡片' },
+      color: 'indigo',
+      linkedCardId: cardA.id,
+    })
+    expect(highlightC.linkedCardId).toBe(cardA.id)
+
+    repository.deleteCard({ cardId: cardA.id })
+    expect(repository.listCards({}).map((card) => card.id)).toEqual([cardB.id, cardC.id])
+    expect(repository.listCards({}).find((card) => card.id === cardB.id)!.relatedCardIds).toEqual(
+      [],
+    )
+    expect(repository.listCards({}).find((card) => card.id === cardC.id)!.relatedCardIds).toEqual([
+      cardB.id,
+    ])
+    expect(
+      repository
+        .listHighlightsByDocument({ documentId: docA.id })
+        .find((highlight) => highlight.id === highlightC.id)!.linkedCardId,
+    ).toBeUndefined()
+
+    repository.createHighlight({
+      anchor: { documentId: docA.id, page: 1, exactQuote: '文档删除后清空' },
+      color: 'yellow',
+    })
+    repository.updateCard({
+      cardId: cardC.id,
+      source: {
+        documentId: docA.id,
+        documentTitle: docA.title,
+        page: 1,
+      },
+    })
+    repository.deleteDocument({ documentId: docA.id })
+    expect(repository.listHighlightsByDocument({ documentId: docA.id })).toEqual([])
+    expect(repository.listCards({}).find((card) => card.id === cardC.id)!.source).toBeUndefined()
+    expect(repository.listCards({}).find((card) => card.id === cardB.id)!.source).toBeUndefined()
+    expect(repository.listDocuments({}).map((document) => document.id)).toEqual([docB.id])
+  })
+})

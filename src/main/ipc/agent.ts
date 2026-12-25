@@ -7,7 +7,7 @@ function push(sender: WebContents, payload: AgentStreamPushEvent) {
   if (!sender.isDestroyed()) sender.send(IPC_EVENT_CHANNELS.agentStreamEvent, payload)
 }
 
-export function createAgent(requirePage: (selection: DocumentAnchor) => void) {
+export function createAgent(requirePage: (selection: DocumentAnchor) => void | Promise<void>) {
   const windows = new WeakMap<WebContents, Map<string, ReturnType<typeof setInterval>>>()
 
   function turnsFor(sender: WebContents) {
@@ -29,9 +29,9 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void) {
     '再举一个具体的例子。',
   ]
   return {
-    'agent.startTurn': ({ sessionId, turnId, role, prompt, selection }, sender) => {
+    'agent.startTurn': async ({ sessionId, turnId, role, prompt, selection }, sender) => {
       if (!sessionId || !turnId || !prompt?.trim()) invalid()
-      if (selection) requirePage(selection)
+      if (selection) await requirePage(selection)
       const turns = turnsFor(sender)
       const key = JSON.stringify([sessionId, turnId])
       if (turns.has(key))

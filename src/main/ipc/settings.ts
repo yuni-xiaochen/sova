@@ -8,8 +8,32 @@ import type {
   ThemeMode,
   UpdateSettingsRequest,
 } from '../../shared/ipc.ts'
+import type { ProviderSecretStore, SecretCipher } from '../storage/secrets.ts'
 import { RequestError } from './result.ts'
 import { providerIds, validSettings } from './validation.ts'
+
+export interface SettingsDependencies {
+  cipher: SecretCipher
+  secrets: ProviderSecretStore
+}
+
+const unavailableCipher: SecretCipher = {
+  isAvailable: () => false,
+  encryptString: () => {
+    throw new Error('Secret storage unavailable')
+  },
+  decryptString: () => {
+    throw new Error('Secret storage unavailable')
+  },
+}
+
+const emptySecrets: ProviderSecretStore = {
+  list: async () => [],
+  has: async () => false,
+  get: async () => undefined,
+  set: async () => {},
+  delete: async () => {},
+}
 
 function preset(id: ModelProviderPresetId, label: string): ModelProviderConfig {
   return { id, label, baseUrl: '', model: '', hasApiKey: false }
@@ -40,10 +64,18 @@ function merge(current: AppSettings, patch: UpdateSettingsRequest): AppSettings 
       const value = input[field]
       if (value !== undefined) target[field] = value
     }
-    // M0.1 has no credential store, including for legacy files with a stale flag.
+    // Persisted flags are never authoritative; responses derive them from provider_secrets.
     target.hasApiKey = false
   }
   next.updatedAt = new Date().toISOString()
+  return next
+}
+
+function withApiKeyFlags(settings: AppSettings, secretIds: Set<string>): AppSettings {
+  const next = structuredClone(settings)
+  for (const id of providerIds) {
+    next.providers[id].hasApiKey = secretIds.has(id)
+  }
   return next
 }
 
@@ -84,8 +116,64 @@ async function load(file: string): Promise<AppSettings> {
   return { ...merge(defaults(), settings), updatedAt: settings.updatedAt }
 }
 
-export async function openSettings(userData: string, onThemeChange?: (theme: ThemeMode) => void) {
+interface KeyUpdate {
+  id: ModelProviderPresetId
+  value: string | null
+  encrypted?: Buffer
+}
+
+function validateKeyUpdates(
+  patch: UpdateSettingsRequest,
+  cipher: SecretCipher,
+): KeyUpdate[] {
+  const updates: KeyUpdate[] = []
+  for (const id of providerIds) {
+    const input = patch.providers?.[id]
+    if (!input || input.apiKey === undefined) continue
+    const value = input.apiKey
+    if (value === null) {
+      updates.push({ id, value: null })
+      continue
+    }
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new RequestError({ code: 'INVALID_INPUT', message: 'API key cannot be empty' })
+    }
+    updates.push({ id, value })
+  }
+  if (!updates.some((update) => update.value !== null)) return updates
+  let available = false
+  try {
+    available = cipher.isAvailable()
+  } catch {
+    available = false
+  }
+  if (!available) {
+    throw new RequestError({
+      code: 'STORAGE_ERROR',
+      message: 'Secure key storage is unavailable',
+    })
+  }
+  for (const update of updates) {
+    if (update.value === null) continue
+    try {
+      const encrypted = cipher.encryptString(update.value)
+      if (!encrypted || encrypted.length === 0) throw new Error('Empty ciphertext')
+      update.encrypted = encrypted
+    } catch {
+      throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot protect API key' })
+    }
+  }
+  return updates
+}
+
+export async function openSettings(
+  userData: string,
+  onThemeChange?: (theme: ThemeMode) => void,
+  dependencies?: Partial<SettingsDependencies>,
+) {
   const file = join(userData, 'settings.json')
+  const cipher = dependencies?.cipher ?? unavailableCipher
+  const secrets = dependencies?.secrets ?? emptySecrets
   let readFailed = false
   let current = await load(file).catch(() => {
     readFailed = true
@@ -102,17 +190,16 @@ export async function openSettings(userData: string, onThemeChange?: (theme: The
   return {
     async get() {
       await pending
-      return current
+      try {
+        return withApiKeyFlags(current, new Set(await secrets.list()))
+      } catch (error) {
+        if (error instanceof RequestError) throw error
+        throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key status' })
+      }
     },
     update(patch: UpdateSettingsRequest) {
       const operation = pending.then(async () => {
-        if (providerIds.some((id) => typeof patch.providers?.[id]?.apiKey === 'string')) {
-          throw new RequestError({
-            code: 'INTERNAL_ERROR',
-            message: 'API key storage is scheduled for M0.4',
-            details: { milestone: 'M0.4' },
-          })
-        }
+        const keyUpdates = validateKeyUpdates(patch, cipher)
         try {
           // Defaults are safe to display during I/O failure, never to overwrite unread data.
           if (readFailed) {
@@ -121,11 +208,39 @@ export async function openSettings(userData: string, onThemeChange?: (theme: The
             readFailed = false
           }
           const next = merge(current, patch)
-          await writeFile(file + '.tmp', JSON.stringify(next), 'utf8')
-          await rename(file + '.tmp', file)
+          const beforeIds = await secrets.list()
+          const previous = new Map<string, Buffer | undefined>()
+          for (const update of keyUpdates) {
+            previous.set(update.id, await secrets.get(update.id))
+          }
+          try {
+            for (const update of keyUpdates) {
+              if (update.value === null) await secrets.delete(update.id)
+              else await secrets.set(update.id, update.encrypted ?? Buffer.alloc(0))
+            }
+            await writeFile(file + '.tmp', JSON.stringify(next), 'utf8')
+            await rename(file + '.tmp', file)
+          } catch (error) {
+            for (const update of keyUpdates) {
+              const old = previous.get(update.id)
+              try {
+                if (old === undefined) await secrets.delete(update.id)
+                else await secrets.set(update.id, old)
+              } catch {
+                // Best-effort rollback; keep the original failure.
+              }
+            }
+            throw error
+          }
           publish(next)
-          return next
-        } catch {
+          const secretIds = new Set(beforeIds)
+          for (const update of keyUpdates) {
+            if (update.value === null) secretIds.delete(update.id)
+            else secretIds.add(update.id)
+          }
+          return withApiKeyFlags(next, secretIds)
+        } catch (error) {
+          if (error instanceof RequestError) throw error
           throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot save settings' })
         }
       })
@@ -134,6 +249,22 @@ export async function openSettings(userData: string, onThemeChange?: (theme: The
         () => {},
       )
       return operation
+    },
+    async getProviderApiKey(providerId: ModelProviderPresetId) {
+      await pending
+      if (!providerIds.includes(providerId)) return undefined
+      let encrypted: Buffer | undefined
+      try {
+        encrypted = await secrets.get(providerId)
+      } catch {
+        throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key' })
+      }
+      if (!encrypted) return undefined
+      try {
+        return cipher.decryptString(Buffer.from(encrypted))
+      } catch {
+        throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot decrypt API key' })
+      }
     },
   }
 }

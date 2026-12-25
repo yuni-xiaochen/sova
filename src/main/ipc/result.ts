@@ -15,8 +15,11 @@ export type Handlers = {
 }
 
 export class RequestError extends Error {
-  constructor(readonly error: IpcError) {
+  readonly error: IpcError
+
+  constructor(error: IpcError) {
     super(error.message)
+    this.error = error
   }
 }
 
