@@ -1,6 +1,11 @@
 import { create } from 'zustand'
 import type { CourseSpace, StudyDocument, ThemeMode } from '../../../../shared/index.ts'
 
+export interface LibraryNotice {
+  message: string
+  locate?: { spaceId: string; documentId: string }
+}
+
 interface ShellState {
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
@@ -14,8 +19,10 @@ interface ShellState {
   spaceId?: string
   documentId?: string
   importing: boolean
-  notice?: string
+  notice?: LibraryNotice
   actionError?: string
+  selectionVersion: number
+  mutationVersion: number
 }
 
 export const useShell = create<ShellState>(() => ({
@@ -29,6 +36,8 @@ export const useShell = create<ShellState>(() => ({
   spaces: [],
   documents: [],
   importing: false,
+  selectionVersion: 0,
+  mutationVersion: 0,
 }))
 
 export function selectedDocument(state: ShellState) {

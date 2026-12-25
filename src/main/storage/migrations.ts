@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 interface Migration {
   version: number
@@ -118,6 +118,18 @@ const MIGRATIONS: Migration[] = [
         INSERT INTO cards_fts(rowid, title, body, tags_text)
         VALUES (new.rowid, new.title, new.body, new.tags_text);
       END;
+    `,
+  },
+  {
+    version: 2,
+    name: 'pending_secret_commits',
+    sql: `
+      CREATE TABLE pending_secret_commits (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        settings_hash TEXT NOT NULL,
+        ops_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `,
   },
 ]

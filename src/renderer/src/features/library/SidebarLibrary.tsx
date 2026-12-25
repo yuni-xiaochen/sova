@@ -7,7 +7,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
@@ -18,6 +25,7 @@ import {
   dismissNotice,
   importPdf,
   loadLibrary,
+  locateDocument,
   selectDocument,
   selectSpace,
 } from './actions.ts'
@@ -25,12 +33,27 @@ import { NewSpaceForm } from './NewSpaceForm.tsx'
 
 type ConfirmTarget = { type: 'space' | 'document'; id: string } | null
 
+const VIRTUAL_THRESHOLD = 40
+const DOC_ROW_HEIGHT = 32
+const CONFIRM_HEIGHT = 110
+const OVERSCAN = 4
+const DEFAULT_VIEWPORT = 600
+
 function NoticeBanner() {
   const notice = useShell((s) => s.notice)
   if (!notice) return null
   return (
     <div role="status" className="sidebar-banner notice">
-      <span>{notice}</span>
+      <span>{notice.message}</span>
+      {notice.locate && (
+        <button
+          type="button"
+          className="notice-action"
+          onClick={() => locateDocument(notice.locate!.spaceId, notice.locate!.documentId)}
+        >
+          查看
+        </button>
+      )}
       <button type="button" className="banner-close" aria-label="关闭提示" onClick={dismissNotice}>
         ×
       </button>
@@ -77,11 +100,7 @@ function SpaceRow({
   return (
     <div className="library-item">
       <div className="row-wrap">
-        <Button
-          className="row"
-          aria-pressed={selected}
-          onClick={() => selectSpace(space.id)}
-        >
+        <Button className="row" aria-pressed={selected} onClick={() => selectSpace(space.id)}>
           <BookOpen />
           <span className="truncate" title={space.name}>
             {space.name}
@@ -111,6 +130,30 @@ function SpaceRow({
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+function DocumentConfirm({
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  pending: boolean
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  return (
+    <div className="confirm-row" role="group" aria-label="确认删除文档">
+      <span>删除这份文档及其高亮记录？</span>
+      <div className="confirm-actions">
+        <Button type="button" className="danger" disabled={pending} onClick={onConfirm}>
+          确认删除
+        </Button>
+        <Button type="button" disabled={pending} onClick={onCancel}>
+          取消
+        </Button>
+      </div>
     </div>
   )
 }
@@ -158,16 +201,130 @@ function DocumentRow({
         </button>
       </div>
       {confirming && (
-        <div className="confirm-row" role="group" aria-label="确认删除文档">
-          <span>删除这份文档及其高亮记录？</span>
-          <div className="confirm-actions">
-            <Button type="button" className="danger" disabled={pending} onClick={onConfirmDelete}>
-              确认删除
-            </Button>
-            <Button type="button" disabled={pending} onClick={onCancelDelete}>
-              取消
-            </Button>
+        <DocumentConfirm pending={pending} onConfirm={onConfirmDelete} onCancel={onCancelDelete} />
+      )}
+    </div>
+  )
+}
+
+function VirtualDocumentList({
+  items,
+  confirmDocId,
+  pending,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}: {
+  items: StudyDocument[]
+  confirmDocId?: string
+  pending: boolean
+  onRequestDelete: (doc: StudyDocument) => void
+  onConfirmDelete: (doc: StudyDocument) => void
+  onCancelDelete: () => void
+}) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const [viewport, setViewport] = useState({
+    scrollTop: 0,
+    height: DEFAULT_VIEWPORT,
+    listTop: 0,
+  })
+  const confirmIndex = confirmDocId ? items.findIndex((doc) => doc.id === confirmDocId) : -1
+
+  const measure = useCallback(() => {
+    const el = listRef.current
+    if (!el) return
+    const scroller = el.closest('[data-library-scroll]') as HTMLElement | null
+    const scrollTop = scroller?.scrollTop ?? 0
+    const measured = scroller?.clientHeight ?? el.clientHeight
+    const height = measured > 0 ? measured : DEFAULT_VIEWPORT
+    const listTop = scroller
+      ? el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scrollTop
+      : 0
+    setViewport((previous) =>
+      previous.scrollTop === scrollTop &&
+      previous.height === height &&
+      previous.listTop === listTop
+        ? previous
+        : { scrollTop, height, listTop },
+    )
+  }, [])
+
+  useLayoutEffect(() => {
+    measure()
+    const el = listRef.current
+    const scroller = el?.closest('[data-library-scroll]') as HTMLElement | null
+    scroller?.addEventListener('scroll', measure, { passive: true })
+    window.addEventListener('resize', measure)
+    return () => {
+      scroller?.removeEventListener('scroll', measure)
+      window.removeEventListener('resize', measure)
+    }
+  }, [measure])
+
+  useEffect(() => {
+    measure()
+  }, [measure, items.length, confirmIndex])
+
+  const offsetOf = (index: number) =>
+    index * DOC_ROW_HEIGHT + (confirmIndex >= 0 && index > confirmIndex ? CONFIRM_HEIGHT : 0)
+  const relativeTop = viewport.scrollTop - viewport.listTop
+  const low = relativeTop - OVERSCAN * DOC_ROW_HEIGHT
+  const high = relativeTop + viewport.height + OVERSCAN * DOC_ROW_HEIGHT
+  let lo = 0
+  let hi = items.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (offsetOf(mid) + DOC_ROW_HEIGHT <= low) lo = mid + 1
+    else hi = mid
+  }
+  const start = lo
+  lo = start
+  hi = items.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (offsetOf(mid) < high) lo = mid + 1
+    else hi = mid
+  }
+  const end = Math.min(items.length, Math.max(start, lo))
+  const totalHeight = items.length * DOC_ROW_HEIGHT + (confirmIndex >= 0 ? CONFIRM_HEIGHT : 0)
+  const confirmDoc = confirmIndex >= 0 ? items[confirmIndex] : undefined
+
+  return (
+    <div
+      ref={listRef}
+      className="virtual-list"
+      data-virtualized="true"
+      style={{ height: totalHeight }}
+    >
+      {items.slice(start, end).map((doc, offset) => {
+        const index = start + offset
+        return (
+          <div
+            key={doc.id}
+            className="virtual-row"
+            style={{ top: offsetOf(index), height: DOC_ROW_HEIGHT }}
+          >
+            <DocumentRow
+              doc={doc}
+              confirming={false}
+              pending={pending}
+              onRequestDelete={() => onRequestDelete(doc)}
+              onConfirmDelete={() => onConfirmDelete(doc)}
+              onCancelDelete={onCancelDelete}
+            />
           </div>
+        )
+      })}
+      {confirmDoc && confirmIndex >= start && confirmIndex < end && (
+        <div
+          className="virtual-confirm"
+          style={{ top: offsetOf(confirmIndex) + DOC_ROW_HEIGHT }}
+        >
+          <DocumentConfirm
+            pending={pending}
+            onConfirm={() => onConfirmDelete(confirmDoc)}
+            onCancel={onCancelDelete}
+          />
         </div>
       )}
     </div>
@@ -181,12 +338,25 @@ export function SidebarLibrary() {
   const spaceId = useShell((s) => s.spaceId)
   const importing = useShell((s) => s.importing)
   const [creating, setCreating] = useState(false)
+  const [formInstance, setFormInstance] = useState(0)
+  const [formBusy, setFormBusy] = useState(false)
+  const formInstanceRef = useRef(0)
   const [confirm, setConfirm] = useState<ConfirmTarget>(null)
   const [pendingDelete, setPendingDelete] = useState(false)
 
   useEffect(() => {
     setConfirm(null)
   }, [spaceId])
+
+  const documentsBySpace = useMemo(() => {
+    const grouped = new Map<string, StudyDocument[]>()
+    for (const doc of documents) {
+      const list = grouped.get(doc.spaceId)
+      if (list) list.push(doc)
+      else grouped.set(doc.spaceId, [doc])
+    }
+    return grouped
+  }, [documents])
 
   if (status === 'loading') {
     return (
@@ -209,12 +379,38 @@ export function SidebarLibrary() {
     )
   }
 
-  const items = documents.filter((doc) => doc.spaceId === spaceId)
+  const items = spaceId ? (documentsBySpace.get(spaceId) ?? []) : []
   const selectedSpace = spaces.find((space) => space.id === spaceId)
+  const confirmDocId = confirm?.type === 'document' ? confirm.id : undefined
+
+  function openForm() {
+    if (formBusy) return
+    const next = formInstanceRef.current + 1
+    formInstanceRef.current = next
+    setFormInstance(next)
+    setCreating(true)
+    setConfirm(null)
+  }
+
+  function toggleForm() {
+    if (formBusy) return
+    if (creating) {
+      setCreating(false)
+      setFormBusy(false)
+    } else {
+      openForm()
+    }
+  }
+
+  function handleFormDone(instanceId: number) {
+    if (instanceId !== formInstanceRef.current) return
+    setCreating(false)
+    setFormBusy(false)
+  }
 
   async function handleDeleteSpace(target: CourseSpace) {
     if (pendingDelete) return
-    if (documents.some((doc) => doc.spaceId === target.id)) {
+    if ((documentsBySpace.get(target.id)?.length ?? 0) > 0) {
       setConfirm({ type: 'space', id: target.id })
       return
     }
@@ -253,20 +449,25 @@ export function SidebarLibrary() {
             aria-label="新建空间"
             aria-expanded={creating}
             title="新建空间"
-            onClick={() => {
-              setCreating((open) => !open)
-              setConfirm(null)
-            }}
+            disabled={formBusy}
+            onClick={toggleForm}
           >
             <Plus />
           </button>
         </div>
-        {creating && <NewSpaceForm onDone={() => setCreating(false)} />}
+        {creating && (
+          <NewSpaceForm
+            key={formInstance}
+            instanceId={formInstance}
+            onBusyChange={setFormBusy}
+            onDone={handleFormDone}
+          />
+        )}
         {spaces.length === 0 ? (
           <div className="empty-state">
             <p>还没有课程或科研空间</p>
             <p className="text-caption text-muted">先创建一个空间，再导入本地 PDF 开始伴读。</p>
-            <Button type="button" className="empty-action" onClick={() => setCreating(true)}>
+            <Button type="button" className="empty-action" onClick={openForm}>
               <Plus />
               创建第一个空间
             </Button>
@@ -276,7 +477,7 @@ export function SidebarLibrary() {
             <SpaceRow
               key={space.id}
               space={space}
-              documentCount={documents.filter((doc) => doc.spaceId === space.id).length}
+              documentCount={documentsBySpace.get(space.id)?.length ?? 0}
               confirming={confirm?.type === 'space' && confirm.id === space.id}
               pending={pendingDelete}
               onRequestDelete={() => void handleDeleteSpace(space)}
@@ -320,6 +521,15 @@ export function SidebarLibrary() {
                 导入第一份 PDF
               </Button>
             </div>
+          ) : items.length > VIRTUAL_THRESHOLD ? (
+            <VirtualDocumentList
+              items={items}
+              confirmDocId={confirmDocId}
+              pending={pendingDelete}
+              onRequestDelete={(doc) => setConfirm({ type: 'document', id: doc.id })}
+              onConfirmDelete={(doc) => void confirmDeleteDocument(doc)}
+              onCancelDelete={() => setConfirm(null)}
+            />
           ) : (
             items.map((doc) => (
               <DocumentRow

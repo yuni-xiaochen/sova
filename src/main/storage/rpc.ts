@@ -23,6 +23,12 @@ import type {
 } from '../../shared/ipc.ts'
 import type { KnowledgeCard } from '../../shared/knowledge.ts'
 
+export interface SecretCommitOp {
+  providerId: string
+  /** null clears the provider secret; otherwise encrypted ciphertext bytes. */
+  encryptedKey: Uint8Array | null
+}
+
 export interface StorageRpcApi {
   listSpaces(): Promise<CourseSpace[]>
   createSpace(request: CreateSpaceRequest): Promise<CourseSpace>
@@ -46,6 +52,9 @@ export interface StorageRpcApi {
   hasProviderSecret(providerId: string): Promise<boolean>
   listProviderSecrets(): Promise<string[]>
   deleteProviderSecret(providerId: string): Promise<void>
+  stageSecretCommit(settingsHash: string, ops: SecretCommitOp[]): Promise<void>
+  finalizePendingSecretCommit(settingsHash: string): Promise<boolean>
+  reconcilePendingSecrets(settingsHash: string | null): Promise<boolean>
 }
 
 export type StorageMethod = keyof StorageRpcApi
@@ -74,4 +83,3 @@ export interface StorageRpcFatalMessage {
 }
 
 export type StorageWorkerMessage = StorageRpcResponseMessage | StorageRpcFatalMessage
-

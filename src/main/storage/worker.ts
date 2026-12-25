@@ -68,6 +68,12 @@ if (typeof dbPath !== 'string' || !dbPath) {
       listProviderSecrets: async () => repository.listProviderSecrets(),
       deleteProviderSecret: async (providerId) =>
         repository.deleteProviderSecret(providerId),
+      stageSecretCommit: async (settingsHash, ops) =>
+        repository.stageSecretCommit(settingsHash, ops),
+      finalizePendingSecretCommit: async (settingsHash) =>
+        repository.finalizePendingSecretCommit(settingsHash),
+      reconcilePendingSecrets: async (settingsHash) =>
+        repository.reconcilePendingSecrets(settingsHash),
     }
 
     port.on('message', (message: StorageMainMessage) => {

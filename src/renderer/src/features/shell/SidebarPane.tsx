@@ -41,7 +41,7 @@ export function SidebarPane() {
         <Owl />
         <strong className="brand">sova</strong>
       </header>
-      <nav className="min-h-0 flex-1 overflow-auto p-3">
+      <nav data-library-scroll className="min-h-0 flex-1 overflow-auto p-3">
         <Library />
       </nav>
       <ThemePicker />

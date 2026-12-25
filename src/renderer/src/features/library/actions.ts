@@ -1,6 +1,6 @@
-import type { CourseSpace } from '../../../../shared/index.ts'
+import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
 import type { IpcErrorCode } from '../../../../shared/ipc.ts'
-import { useShell } from '../shell/store.ts'
+import { type LibraryNotice, useShell } from '../shell/store.ts'
 import { loadSavedSelection, saveSelection } from './selectionStorage.ts'
 
 const IMPORT_ERROR_MESSAGES: Partial<Record<IpcErrorCode, string>> = {
@@ -18,27 +18,36 @@ function persistSelection(spaceId?: string, documentId?: string) {
   saveSelection({ spaceId, documentId })
 }
 
+function applySelection(
+  spaceId: string | undefined,
+  documentId: string | undefined,
+  clearMessages = true,
+) {
+  useShell.setState((state) => ({
+    spaceId,
+    documentId,
+    selectionVersion: state.selectionVersion + 1,
+    ...(clearMessages ? { notice: undefined, actionError: undefined } : {}),
+  }))
+  persistSelection(spaceId, documentId)
+}
+
 export function selectSpace(spaceId: string) {
   const first = useShell.getState().documents.find((doc) => doc.spaceId === spaceId)
-  useShell.setState({
-    spaceId,
-    documentId: first?.id,
-    notice: undefined,
-    actionError: undefined,
-  })
-  persistSelection(spaceId, first?.id)
+  applySelection(spaceId, first?.id)
 }
 
 export function selectDocument(documentId: string) {
   const doc = useShell.getState().documents.find((item) => item.id === documentId)
   if (!doc) return
-  useShell.setState({
-    spaceId: doc.spaceId,
-    documentId: doc.id,
-    notice: undefined,
-    actionError: undefined,
-  })
-  persistSelection(doc.spaceId, doc.id)
+  applySelection(doc.spaceId, doc.id)
+}
+
+export function locateDocument(spaceId: string, documentId: string) {
+  const state = useShell.getState()
+  const doc = state.documents.find((item) => item.id === documentId)
+  if (!doc || !state.spaces.some((space) => space.id === doc.spaceId)) return
+  applySelection(doc.spaceId, doc.id)
 }
 
 export function dismissNotice() {
@@ -52,7 +61,9 @@ export function dismissActionError() {
 let libraryRequest = 0
 export async function loadLibrary() {
   const request = ++libraryRequest
-  useShell.setState({ status: 'loading', notice: undefined, actionError: undefined, importing: false })
+  const startMutation = useShell.getState().mutationVersion
+  const startSelection = useShell.getState().selectionVersion
+  useShell.setState({ status: 'loading', notice: undefined, actionError: undefined })
   try {
     const [spacesResponse, documentsResponse] = await Promise.all([
       window.sova.invoke('spaces.list'),
@@ -65,6 +76,27 @@ export async function loadLibrary() {
     }
     const spaces = spacesResponse.data
     const documents = documentsResponse.data
+    if (startMutation !== useShell.getState().mutationVersion) {
+      // A local mutation landed while this snapshot was in flight; keep the newer state.
+      useShell.setState({ status: 'ready' })
+      return
+    }
+    const current = useShell.getState()
+    if (
+      startSelection !== current.selectionVersion &&
+      current.spaceId &&
+      spaces.some((space) => space.id === current.spaceId)
+    ) {
+      const keepDoc = current.documentId
+        ? documents.find(
+            (doc) => doc.id === current.documentId && doc.spaceId === current.spaceId,
+          )?.id
+        : undefined
+      const documentId = keepDoc ?? documents.find((doc) => doc.spaceId === current.spaceId)?.id
+      useShell.setState({ status: 'ready', spaces, documents, documentId })
+      persistSelection(current.spaceId, documentId)
+      return
+    }
     const saved = loadSavedSelection()
     let spaceId: string | undefined
     let documentId: string | undefined
@@ -116,11 +148,13 @@ export async function createSpace(input: {
   if (state.spaces.some((item) => item.id === space.id)) {
     return true
   }
-  useShell.setState({
-    spaces: [...state.spaces, space],
+  useShell.setState((current) => ({
+    spaces: [...current.spaces, space],
     spaceId: space.id,
     documentId: undefined,
-  })
+    selectionVersion: current.selectionVersion + 1,
+    mutationVersion: current.mutationVersion + 1,
+  }))
   persistSelection(space.id, undefined)
   return true
 }
@@ -151,12 +185,15 @@ export async function deleteSpace(spaceId: string, cascadeDocuments = false): Pr
   } else if (nextDocumentId && !documents.some((doc) => doc.id === nextDocumentId)) {
     nextDocumentId = documents.find((doc) => doc.spaceId === nextSpaceId)?.id
   }
-  useShell.setState({
+  const selectionChanged = nextSpaceId !== state.spaceId || nextDocumentId !== state.documentId
+  useShell.setState((current) => ({
     spaces,
     documents,
     spaceId: nextSpaceId,
     documentId: nextDocumentId,
-  })
+    selectionVersion: current.selectionVersion + (selectionChanged ? 1 : 0),
+    mutationVersion: current.mutationVersion + 1,
+  }))
   persistSelection(nextSpaceId, nextDocumentId)
   return true
 }
@@ -174,13 +211,20 @@ export async function deleteDocument(documentId: string): Promise<boolean> {
   if (state.documentId === documentId) {
     nextDocumentId = documents.find((doc) => doc.spaceId === state.spaceId)?.id
   }
-  useShell.setState({ documents, documentId: nextDocumentId })
+  const selectionChanged = nextDocumentId !== state.documentId
+  useShell.setState((current) => ({
+    documents,
+    documentId: nextDocumentId,
+    selectionVersion: current.selectionVersion + (selectionChanged ? 1 : 0),
+    mutationVersion: current.mutationVersion + 1,
+  }))
   persistSelection(state.spaceId, nextDocumentId)
   return true
 }
 
 export async function importPdf(spaceId: string): Promise<void> {
   if (!spaceId) return
+  const startSelection = useShell.getState().selectionVersion
   useShell.setState({ importing: true, actionError: undefined, notice: undefined })
   try {
     const response = await window.sova.invoke('documents.importPdf', { spaceId })
@@ -197,29 +241,42 @@ export async function importPdf(spaceId: string): Promise<void> {
     }
     const { document, duplicated } = response.data
     const state = useShell.getState()
-    const documents = state.documents.some((doc) => doc.id === document.id)
+    const documents: StudyDocument[] = state.documents.some((doc) => doc.id === document.id)
       ? state.documents.map((doc) => (doc.id === document.id ? document : doc))
       : [...state.documents, document]
     const targetSpace = state.spaces.find((space) => space.id === document.spaceId)
-    if (duplicated) {
-      useShell.setState({
-        documents,
-        spaceId: document.spaceId,
-        documentId: document.id,
-        importing: false,
-        notice: targetSpace
-          ? `该 PDF 已存在于「${targetSpace.name}」，已为你定位到已有文档`
-          : '该 PDF 已导入过，已为你定位到已有文档',
-      })
-    } else {
-      useShell.setState({
-        documents,
-        spaceId: document.spaceId,
-        documentId: document.id,
-        importing: false,
-      })
+    const targetExists = targetSpace !== undefined
+    const canAutoSelect = state.selectionVersion === startSelection && targetExists
+    const base = duplicated
+      ? targetSpace
+        ? `该 PDF 已存在于「${targetSpace.name}」`
+        : '该 PDF 已存在'
+      : `已导入「${document.title}」`
+    const notice: LibraryNotice = {
+      message: canAutoSelect ? `${base}，已为你定位到文档` : base,
+      ...(targetExists
+        ? { locate: { spaceId: document.spaceId, documentId: document.id } }
+        : {}),
     }
-    persistSelection(document.spaceId, document.id)
+    if (canAutoSelect) {
+      useShell.setState((current) => ({
+        documents,
+        spaceId: document.spaceId,
+        documentId: document.id,
+        importing: false,
+        notice,
+        selectionVersion: current.selectionVersion + 1,
+        mutationVersion: current.mutationVersion + 1,
+      }))
+      persistSelection(document.spaceId, document.id)
+    } else {
+      useShell.setState((current) => ({
+        documents,
+        importing: false,
+        notice,
+        mutationVersion: current.mutationVersion + 1,
+      }))
+    }
   } catch {
     useShell.setState({ importing: false, actionError: '导入 PDF 失败，请重试' })
   }

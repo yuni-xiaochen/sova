@@ -16,9 +16,13 @@ export function registerIpc(
 ) {
   const requirePage = (anchor: Parameters<StorageService['requirePage']>[0]) =>
     storage.requirePage(anchor)
+  const { cancelDocumentTurns, ...agentHandlers } = createAgent(requirePage)
   const handlers: Handlers = {
-    ...createStorageHandlers(storage, { choosePdfFile }),
-    ...createAgent(requirePage),
+    ...createStorageHandlers(storage, {
+      choosePdfFile,
+      onDocumentsDeleted: (documentIds) => cancelDocumentTurns(documentIds),
+    }),
+    ...agentHandlers,
     'settings.get': settings.get,
     'settings.update': (patch) => settings.update(patch),
   }

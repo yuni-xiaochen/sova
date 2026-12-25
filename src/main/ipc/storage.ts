@@ -3,6 +3,7 @@ import { type Handlers, RequestError } from './result.ts'
 
 export interface StorageHandlerDependencies {
   choosePdfFile: () => Promise<string | null>
+  onDocumentsDeleted?: (documentIds: string[]) => void
 }
 
 export function createStorageHandlers(
@@ -12,7 +13,17 @@ export function createStorageHandlers(
   const handlers = {
     'spaces.list': () => storage.listSpaces(),
     'spaces.create': (request) => storage.createSpace(request),
-    'spaces.delete': (request) => storage.deleteSpace(request),
+    'spaces.delete': async (request) => {
+      const documents =
+        request.cascadeDocuments === true
+          ? await storage.listDocuments({ spaceId: request.spaceId })
+          : []
+      const result = await storage.deleteSpace(request)
+      if (documents.length > 0) {
+        dependencies.onDocumentsDeleted?.(documents.map((document) => document.id))
+      }
+      return result
+    },
     'documents.list': (request) => storage.listDocuments(request),
     'documents.importPdf': async (request) => {
       const spaces = await storage.listSpaces()
@@ -28,7 +39,11 @@ export function createStorageHandlers(
       return storage.importPdf({ ...request, filePath })
     },
     'documents.updateProgress': (request) => storage.updateDocumentProgress(request),
-    'documents.delete': (request) => storage.deleteDocument(request),
+    'documents.delete': async (request) => {
+      const result = await storage.deleteDocument(request)
+      dependencies.onDocumentsDeleted?.([request.documentId])
+      return result
+    },
     'highlights.listByDocument': (request) => storage.listHighlightsByDocument(request),
     'highlights.create': (request) => storage.createHighlight(request),
     'highlights.update': (request) => storage.updateHighlight(request),

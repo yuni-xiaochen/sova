@@ -7,12 +7,11 @@ import type { CardSourceRef, KnowledgeCard } from '../../shared/knowledge.ts'
 import { invalid, RequestError } from '../ipc/result.ts'
 import { openDatabase } from './migrations.ts'
 import { inspectPdf } from './pdf-inspect.ts'
+import { searchCardsInDb } from './repository-search.ts'
+import type { SecretCommitOp } from './rpc.ts'
 import {
   HIGHLIGHT_COLORS,
   SPACE_CATEGORIES,
-  cleanSnippet,
-  escapeLike,
-  ftsPhrase,
   isUniqueHashViolation,
   mapCard,
   mapDocument,
@@ -21,7 +20,6 @@ import {
   normalizeRelatedIds,
   normalizeTags,
   parseStringArray,
-  plainSnippet,
   type CardRow,
   type DocumentRow,
   type HighlightRow,
@@ -117,7 +115,7 @@ export class StorageRepository {
       if (typeof source.highlightId !== 'string' || !source.highlightId) invalid()
       const highlight = this.getHighlightRow(source.highlightId)
       if (!highlight) throw notFound('Highlight not found')
-      if (highlight.document_id !== source.documentId) invalid()
+      if (highlight.document_id !== source.documentId || highlight.page !== source.page) invalid()
     }
   }
 
@@ -234,39 +232,43 @@ export class StorageRepository {
       if (typeof request.filePath !== 'string' || !request.filePath.trim()) invalid()
       const tags = normalizeTags(request.tags)
       const inspected = await inspectPdf(request.filePath)
-      const existing = this.findDocumentByHash(inspected.contentHash)
-      if (existing) return { document: mapDocument(existing), duplicated: true }
-
       const id = randomUUID()
       const now = new Date().toISOString()
       const title = request.title?.trim() || inspected.title
       try {
-        this.db
-          .prepare(
-            `INSERT INTO documents
-              (id, space_id, title, kind, file_path, content_hash, page_count, last_read_page,
-               tags_json, created_at, updated_at)
-             VALUES (?, ?, ?, 'pdf', ?, ?, ?, 1, ?, ?, ?)`,
-          )
-          .run(
-            id,
-            request.spaceId,
-            title,
-            inspected.filePath,
-            inspected.contentHash,
-            inspected.pageCount,
-            JSON.stringify(tags),
-            now,
-            now,
-          )
+        const insert = this.db.transaction((): ImportPdfResponse => {
+          if (!this.getSpaceRow(request.spaceId)) throw notFound('Space not found')
+          const existing = this.findDocumentByHash(inspected.contentHash)
+          if (existing) return { document: mapDocument(existing), duplicated: true }
+          this.db
+            .prepare(
+              `INSERT INTO documents
+                (id, space_id, title, kind, file_path, content_hash, page_count, last_read_page,
+                 tags_json, created_at, updated_at)
+               VALUES (?, ?, ?, 'pdf', ?, ?, ?, 1, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              request.spaceId,
+              title,
+              inspected.filePath,
+              inspected.contentHash,
+              inspected.pageCount,
+              JSON.stringify(tags),
+              now,
+              now,
+            )
+          return { document: mapDocument(this.getDocumentRow(id)!), duplicated: false }
+        })
+        return insert()
       } catch (error) {
         if (isUniqueHashViolation(error)) {
+          if (!this.getSpaceRow(request.spaceId)) throw notFound('Space not found')
           const raced = this.findDocumentByHash(inspected.contentHash)
           if (raced) return { document: mapDocument(raced), duplicated: true }
         }
         throw error
       }
-      return { document: mapDocument(this.getDocumentRow(id)!), duplicated: false }
     } catch (error) {
       throw sanitizeStorageError(error)
     }
@@ -449,89 +451,7 @@ export class StorageRepository {
   searchCards(
     input: ListCardsRequest & { query: string; limit?: number },
   ): { card: KnowledgeCard; snippet?: string }[] {
-    return this.run(() => {
-      if (typeof input.query !== 'string') invalid()
-      if (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1)) {
-        invalid()
-      }
-      if (input.documentId !== undefined) {
-        if (typeof input.documentId !== 'string' || !input.documentId) invalid()
-      }
-      if (input.tag !== undefined) {
-        if (typeof input.tag !== 'string' || !input.tag) invalid()
-      }
-      const terms = input.query.trim().split(/\s+/u).filter(Boolean)
-      if (terms.length === 0) {
-        const cards = this.listCards({ documentId: input.documentId, tag: input.tag })
-        const limited = input.limit === undefined ? cards : cards.slice(0, input.limit)
-        return limited.map((card) => ({ card }))
-      }
-      const limit = input.limit ?? -1
-      if (terms.every((term) => Array.from(term).length >= 3)) {
-        const where = ['cards_fts MATCH ?']
-        const params: unknown[] = [terms.map(ftsPhrase).join(' ')]
-        if (input.documentId !== undefined) {
-          where.push('c.source_document_id = ?')
-          params.push(input.documentId)
-        }
-        if (input.tag !== undefined) {
-          where.push('EXISTS (SELECT 1 FROM card_tags t WHERE t.card_id = c.id AND t.tag = ?)')
-          params.push(input.tag)
-        }
-        params.push(limit)
-        const rows = this.db
-          .prepare<unknown[], { id: string; snip: string | null }>(
-            `SELECT c.id AS id, snippet(cards_fts, -1, '', '', '…', 24) AS snip
-             FROM cards_fts
-             JOIN cards c ON c.rowid = cards_fts.rowid
-             WHERE ${where.join(' AND ')}
-             ORDER BY bm25(cards_fts, 4.0, 1.0, 2.0) ASC
-             LIMIT ?`,
-          )
-          .all(...params)
-        const results: { card: KnowledgeCard; snippet?: string }[] = []
-        for (const row of rows) {
-          const cardRow = this.getCardRow(row.id)
-          if (!cardRow) continue
-          const card = mapCard(cardRow)
-          const snippet = cleanSnippet(row.snip) ?? plainSnippet(card, terms)
-          results.push({ card, snippet })
-        }
-        return results
-      }
-      const where: string[] = []
-      const params: unknown[] = []
-      for (const term of terms) {
-        const pattern = `%${escapeLike(term)}%`
-        where.push(
-          `(c.title LIKE ? ESCAPE '\\' OR c.body LIKE ? ESCAPE '\\' OR c.tags_text LIKE ? ESCAPE '\\')`,
-        )
-        params.push(pattern, pattern, pattern)
-      }
-      if (input.documentId !== undefined) {
-        where.push('c.source_document_id = ?')
-        params.push(input.documentId)
-      }
-      if (input.tag !== undefined) {
-        where.push('EXISTS (SELECT 1 FROM card_tags t WHERE t.card_id = c.id AND t.tag = ?)')
-        params.push(input.tag)
-      }
-      params.push(limit)
-      const rows = this.db
-        .prepare<unknown[], { id: string }>(
-          `SELECT c.id AS id FROM cards c
-           WHERE ${where.join(' AND ')}
-           ORDER BY c.created_at ASC, c.rowid ASC
-           LIMIT ?`,
-        )
-        .all(...params)
-      return rows.flatMap((row) => {
-        const cardRow = this.getCardRow(row.id)
-        if (!cardRow) return []
-        const card = mapCard(cardRow)
-        return [{ card, snippet: plainSnippet(card, terms) }]
-      })
-    })
+    return this.run(() => searchCardsInDb(this.db, input))
   }
 
   createCard(input: {
@@ -730,6 +650,101 @@ export class StorageRepository {
   deleteProviderSecret(providerId: string) {
     this.run(() => {
       this.db.prepare('DELETE FROM provider_secrets WHERE provider_id = ?').run(providerId)
+    })
+  }
+
+  private applyPendingOps(opsJson: string) {
+    const parsed: unknown = JSON.parse(opsJson)
+    if (!Array.isArray(parsed)) invalid()
+    const now = new Date().toISOString()
+    for (const op of parsed) {
+      if (!op || typeof op !== 'object') invalid()
+      const record = op as { providerId?: unknown; encryptedKey?: unknown }
+      if (typeof record.providerId !== 'string' || !record.providerId) invalid()
+      if (record.encryptedKey === null) {
+        this.db.prepare('DELETE FROM provider_secrets WHERE provider_id = ?').run(record.providerId)
+        continue
+      }
+      if (typeof record.encryptedKey !== 'string' || !record.encryptedKey) invalid()
+      const encrypted = Buffer.from(record.encryptedKey, 'base64')
+      if (encrypted.length === 0) invalid()
+      this.db
+        .prepare(
+          `INSERT INTO provider_secrets (provider_id, encrypted_key, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(provider_id) DO UPDATE SET
+             encrypted_key = excluded.encrypted_key,
+             updated_at = excluded.updated_at`,
+        )
+        .run(record.providerId, encrypted, now)
+    }
+  }
+
+  stageSecretCommit(settingsHash: string, ops: SecretCommitOp[]) {
+    this.run(() => {
+      if (typeof settingsHash !== 'string' || !settingsHash) invalid()
+      if (!Array.isArray(ops)) invalid()
+      const encoded = ops.map((op) => {
+        if (!op || typeof op.providerId !== 'string' || !op.providerId) invalid()
+        if (op.encryptedKey === null) {
+          return { providerId: op.providerId, encryptedKey: null }
+        }
+        if (!(op.encryptedKey instanceof Uint8Array) || op.encryptedKey.length === 0) invalid()
+        return {
+          providerId: op.providerId,
+          encryptedKey: Buffer.from(op.encryptedKey).toString('base64'),
+        }
+      })
+      this.db
+        .prepare(
+          `INSERT INTO pending_secret_commits (id, settings_hash, ops_json, created_at)
+           VALUES (1, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             settings_hash = excluded.settings_hash,
+             ops_json = excluded.ops_json,
+             created_at = excluded.created_at`,
+        )
+        .run(settingsHash, JSON.stringify(encoded), new Date().toISOString())
+    })
+  }
+
+  finalizePendingSecretCommit(settingsHash: string): boolean {
+    return this.run(() => {
+      if (typeof settingsHash !== 'string' || !settingsHash) invalid()
+      const apply = this.db.transaction(() => {
+        const row = this.db
+          .prepare<unknown[], { settings_hash: string; ops_json: string }>(
+            'SELECT settings_hash, ops_json FROM pending_secret_commits WHERE id = 1',
+          )
+          .get()
+        if (!row || row.settings_hash !== settingsHash) return false
+        this.applyPendingOps(row.ops_json)
+        this.db.prepare('DELETE FROM pending_secret_commits WHERE id = 1').run()
+        return true
+      })
+      return apply()
+    })
+  }
+
+  reconcilePendingSecrets(settingsHash: string | null): boolean {
+    return this.run(() => {
+      if (settingsHash !== null && (typeof settingsHash !== 'string' || !settingsHash)) invalid()
+      const reconcile = this.db.transaction(() => {
+        const row = this.db
+          .prepare<unknown[], { settings_hash: string; ops_json: string }>(
+            'SELECT settings_hash, ops_json FROM pending_secret_commits WHERE id = 1',
+          )
+          .get()
+        if (!row) return false
+        if (settingsHash !== null && row.settings_hash === settingsHash) {
+          this.applyPendingOps(row.ops_json)
+          this.db.prepare('DELETE FROM pending_secret_commits WHERE id = 1').run()
+          return true
+        }
+        this.db.prepare('DELETE FROM pending_secret_commits WHERE id = 1').run()
+        return false
+      })
+      return reconcile()
     })
   }
 }

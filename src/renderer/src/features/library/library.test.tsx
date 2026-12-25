@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
-import { loadLibrary } from './actions.ts'
+import { deleteDocument, loadLibrary } from './actions.ts'
 import { SidebarLibrary } from './SidebarLibrary.tsx'
 import { useShell } from '../shell/store.ts'
 
@@ -458,5 +458,150 @@ describe('deletions and selection persistence', () => {
     expect(JSON.parse(window.localStorage.getItem(SELECTION_KEY)!)).toEqual({
       spaceId: 's1',
     })
+  })
+})
+
+describe('review regressions', () => {
+  it('keeps the selection made while importing and offers a locate action', async () => {
+    const gate = deferred<any>()
+    const imported = document('d-imported', 's1', '导入的论文', 1, 9)
+    const ipc = setupIpc({
+      spaces: [space('s1', '原空间'), space('s2', '新空间')],
+      documents: [document('d2', 's2', '已有讲义')],
+      routes: { 'documents.importPdf': () => gate.promise },
+    })
+    await renderLoaded()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '导入 PDF' }))
+    })
+    fireEvent.click(screen.getByRole('button', { name: '新空间' }))
+    expect(screen.getByRole('button', { name: '新空间' })).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => {
+      gate.resolve({ ok: true, data: { document: imported, duplicated: false } })
+    })
+    expect(screen.getByRole('button', { name: '新空间' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /^已有讲义/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent('已导入「导入的论文」')
+    expect(status).not.toHaveTextContent('已为你定位')
+    expect(JSON.parse(window.localStorage.getItem(SELECTION_KEY)!)).toEqual({
+      spaceId: 's2',
+      documentId: 'd2',
+    })
+    fireEvent.click(within(status).getByRole('button', { name: '查看' }))
+    expect(screen.getByRole('button', { name: '原空间' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /^导入的论文/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(JSON.parse(window.localStorage.getItem(SELECTION_KEY)!)).toEqual({
+      spaceId: 's1',
+      documentId: 'd-imported',
+    })
+    expect(ipc.invoke).toHaveBeenCalledWith('documents.importPdf', { spaceId: 's1' })
+  })
+
+  it('locks the create form and top toggle while submitting', async () => {
+    const gate = deferred<any>()
+    setupIpc({ routes: { 'spaces.create': () => gate.promise } })
+    await renderLoaded()
+    fireEvent.click(screen.getByRole('button', { name: '新建空间' }))
+    const form = screen.getByRole('group', { name: '新建空间' })
+    const nameInput = within(form).getByLabelText('空间名称')
+    fireEvent.change(nameInput, { target: { value: '提交中' } })
+    await act(async () => {
+      fireEvent.click(within(form).getByRole('button', { name: /创建/ }))
+    })
+    expect(nameInput).toBeDisabled()
+    expect(screen.getByRole('button', { name: '新建空间' })).toBeDisabled()
+    fireEvent.keyDown(nameInput, { key: 'Escape' })
+    expect(screen.getByRole('group', { name: '新建空间' })).toBeVisible()
+    await act(async () => {
+      gate.resolve({
+        ok: true,
+        data: {
+          id: 's-new',
+          name: '提交中',
+          category: 'course',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      })
+    })
+    await waitFor(() => expect(screen.queryByRole('group', { name: '新建空间' })).toBeNull())
+    expect(await screen.findByRole('button', { name: '提交中' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+  })
+
+  it('virtualizes long document lists with a bounded number of rendered rows', async () => {
+    const docs = Array.from({ length: 300 }, (_, index) =>
+      document(`d${index + 1}`, 's1', `文档 ${String(index + 1).padStart(3, '0')}`, 1, 20),
+    )
+    setupIpc({ spaces: [space('s1', '大课程')], documents: docs })
+    const { container } = await renderLoaded()
+    expect(screen.getByRole('heading', { name: /课程文档/ })).toHaveTextContent('300')
+    const rows = container.querySelectorAll('button.row.document')
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.length).toBeLessThan(50)
+    expect(container.querySelectorAll('.virtual-row').length).toBeLessThan(50)
+    expect(screen.getByRole('button', { name: /^文档 001/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^文档 300/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '删除文档 文档 001' }))
+    const confirm = screen.getByRole('group', { name: '确认删除文档' })
+    fireEvent.click(within(confirm).getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('group', { name: '确认删除文档' })).toBeNull()
+  })
+
+  it('does not overwrite a mutation that lands while loadLibrary is in flight', async () => {
+    const ipc = setupIpc({
+      spaces: [space('s1', '课程一'), space('s2', '课程二')],
+      documents: [
+        document('d1', 's1', '旧文档一'),
+        document('d2', 's1', '旧文档二'),
+        document('d3', 's2', '另一文档'),
+      ],
+    })
+    await renderLoaded()
+    expect(useShell.getState().documentId).toBe('d1')
+    const spacesGate = deferred<any>()
+    const docsGate = deferred<any>()
+    ipc.routes['spaces.list'] = () => spacesGate.promise
+    ipc.routes['documents.list'] = () => docsGate.promise
+    useShell.setState({ importing: true })
+    let pendingLoad!: Promise<void>
+    act(() => {
+      pendingLoad = loadLibrary()
+    })
+    expect(useShell.getState().importing).toBe(true)
+    expect(useShell.getState().status).toBe('loading')
+    await act(async () => {
+      await deleteDocument('d1')
+    })
+    expect(useShell.getState().documents.map((doc) => doc.id)).toEqual(['d2', 'd3'])
+    await act(async () => {
+      spacesGate.resolve({
+        ok: true,
+        data: [space('s1', '课程一'), space('s2', '课程二')],
+      })
+      docsGate.resolve({
+        ok: true,
+        data: [
+          document('d1', 's1', '旧文档一'),
+          document('d2', 's1', '旧文档二'),
+          document('d3', 's2', '另一文档'),
+        ],
+      })
+      await pendingLoad
+    })
+    const state = useShell.getState()
+    expect(state.status).toBe('ready')
+    expect(state.documents.map((doc) => doc.id)).toEqual(['d2', 'd3'])
+    expect(state.documentId).toBe('d2')
+    expect(state.importing).toBe(true)
   })
 })

@@ -11,6 +11,10 @@ export interface InspectedPdf {
   title: string
 }
 
+const OVERLAP = 1024
+const PAGE_OBJECT = /\/Type\s*\/Page(?![A-Za-z0-9])/g
+const PAGE_TREE = /\/Type\s*\/Pages\b[\s\S]{0,512}?\/Count\s+(\d+)/g
+
 function hasCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code
 }
@@ -26,12 +30,50 @@ function fileError(error: unknown, fallback: string): RequestError {
   return new RequestError({ code: 'STORAGE_ERROR', message: fallback })
 }
 
-const PAGE_OBJECT = /\/Type\s*\/Page(?![A-Za-z0-9])/g
-const PAGE_TREE = /\/Type\s*\/Pages\b[\s\S]{0,512}?\/Count\s+(\d+)/g
-
 function defaultTitle(filePath: string) {
   const cleaned = basename(filePath).replace(/\.pdf$/i, '').trim()
   return cleaned || '未命名文档'
+}
+
+interface RefCounter {
+  pageCount: number
+  pageTreeCount: number
+}
+
+function countRefsInWindow(
+  text: string,
+  base: number,
+  previousEnd: number,
+  isFinal: boolean,
+  counter: RefCounter,
+) {
+  const pageRe = new RegExp(PAGE_OBJECT.source, 'g')
+  for (const match of text.matchAll(pageRe)) {
+    const end = (match.index ?? 0) + match[0].length
+    if (end === text.length && !isFinal) continue
+    if (base + end >= previousEnd) counter.pageCount++
+  }
+  const treeRe = new RegExp(PAGE_TREE.source, 'g')
+  for (const match of text.matchAll(treeRe)) {
+    const end = (match.index ?? 0) + match[0].length
+    if (end === text.length && !isFinal) continue
+    if (base + end < previousEnd) continue
+    const count = Number.parseInt(match[1]!, 10)
+    if (Number.isSafeInteger(count) && count > counter.pageTreeCount) counter.pageTreeCount = count
+  }
+}
+
+function flushTrailingRefs(tail: string, counter: RefCounter) {
+  const pageRe = new RegExp(PAGE_OBJECT.source, 'g')
+  for (const match of tail.matchAll(pageRe)) {
+    if ((match.index ?? 0) + match[0].length === tail.length) counter.pageCount++
+  }
+  const treeRe = new RegExp(PAGE_TREE.source, 'g')
+  for (const match of tail.matchAll(treeRe)) {
+    if ((match.index ?? 0) + match[0].length !== tail.length) continue
+    const count = Number.parseInt(match[1]!, 10)
+    if (Number.isSafeInteger(count) && count > counter.pageTreeCount) counter.pageTreeCount = count
+  }
 }
 
 export async function inspectPdf(inputPath: string): Promise<InspectedPdf> {
@@ -53,9 +95,9 @@ export async function inspectPdf(inputPath: string): Promise<InspectedPdf> {
   const head = Buffer.alloc(5)
   let headLength = 0
   let totalBytes = 0
-  let pageCount = 0
-  let pageTreeCount = 0
   let pending = ''
+  let processedTotal = 0
+  const counter: RefCounter = { pageCount: 0, pageTreeCount: 0 }
 
   const stream = createReadStream(filePath)
   try {
@@ -74,28 +116,22 @@ export async function inspectPdf(inputPath: string): Promise<InspectedPdf> {
         }
       }
 
-      const text = chunk.toString('latin1')
-      const combined = pending + text
-      const offset = pending.length
-      for (const match of combined.matchAll(PAGE_OBJECT)) {
-        if ((match.index ?? 0) + match[0].length > offset) pageCount++
-      }
-      for (const match of combined.matchAll(PAGE_TREE)) {
-        if ((match.index ?? 0) + match[0].length > offset) {
-          const count = Number.parseInt(match[1], 10)
-          if (Number.isSafeInteger(count) && count > pageTreeCount) pageTreeCount = count
-        }
-      }
-      pending = combined.slice(-512)
+      const previousEnd = processedTotal
+      const combined = pending + chunk.toString('latin1')
+      const base = previousEnd - pending.length
+      processedTotal += chunk.length
+      countRefsInWindow(combined, base, previousEnd, false, counter)
+      pending = combined.slice(-OVERLAP)
     }
   } catch (error) {
     throw fileError(error, 'Cannot read PDF file')
   }
 
+  if (pending) flushTrailingRefs(pending, counter)
   if (totalBytes === 0 || headLength < head.length || head.toString('latin1') !== '%PDF-') {
     throw new RequestError({ code: 'INVALID_INPUT', message: 'Not a valid PDF file' })
   }
-  const estimated = pageCount > 0 ? pageCount : pageTreeCount
+  const estimated = counter.pageCount > 0 ? counter.pageCount : counter.pageTreeCount
   return {
     filePath,
     contentHash: hash.digest('hex'),

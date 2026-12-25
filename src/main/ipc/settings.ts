@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { constants, copyFile, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
@@ -8,7 +8,11 @@ import type {
   ThemeMode,
   UpdateSettingsRequest,
 } from '../../shared/ipc.ts'
-import type { ProviderSecretStore, SecretCipher } from '../storage/secrets.ts'
+import type {
+  ProviderSecretStore,
+  SecretCipher,
+  SecretCommitOperation,
+} from '../storage/secrets.ts'
 import { RequestError } from './result.ts'
 import { providerIds, validSettings } from './validation.ts'
 
@@ -33,6 +37,9 @@ const emptySecrets: ProviderSecretStore = {
   get: async () => undefined,
   set: async () => {},
   delete: async () => {},
+  stageCommit: async () => {},
+  finalizeCommit: async () => true,
+  reconcile: async () => false,
 }
 
 function preset(id: ModelProviderPresetId, label: string): ModelProviderConfig {
@@ -83,6 +90,17 @@ function hasCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code
 }
 
+function sha256(text: string) {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+function delay(ms: number) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
+
 async function backupCorrupt(file: string) {
   const backup = file + '.corrupt'
   try {
@@ -94,12 +112,17 @@ async function backupCorrupt(file: string) {
   await unlink(file)
 }
 
-async function load(file: string): Promise<AppSettings> {
+interface LoadedSettings {
+  settings: AppSettings
+  hash: string | null
+}
+
+async function load(file: string): Promise<LoadedSettings> {
   let raw: string
   try {
     raw = await readFile(file, 'utf8')
   } catch (error) {
-    if (hasCode(error, 'ENOENT')) return defaults()
+    if (hasCode(error, 'ENOENT')) return { settings: defaults(), hash: null }
     throw error
   }
   let saved: unknown
@@ -110,10 +133,13 @@ async function load(file: string): Promise<AppSettings> {
   }
   if (!validSettings(saved)) {
     await backupCorrupt(file)
-    return defaults()
+    return { settings: defaults(), hash: null }
   }
   const settings = saved as AppSettings
-  return { ...merge(defaults(), settings), updatedAt: settings.updatedAt }
+  return {
+    settings: { ...merge(defaults(), settings), updatedAt: settings.updatedAt },
+    hash: sha256(raw),
+  }
 }
 
 interface KeyUpdate {
@@ -122,10 +148,7 @@ interface KeyUpdate {
   encrypted?: Buffer
 }
 
-function validateKeyUpdates(
-  patch: UpdateSettingsRequest,
-  cipher: SecretCipher,
-): KeyUpdate[] {
+function validateKeyUpdates(patch: UpdateSettingsRequest, cipher: SecretCipher): KeyUpdate[] {
   const updates: KeyUpdate[] = []
   for (const id of providerIds) {
     const input = patch.providers?.[id]
@@ -172,13 +195,25 @@ export async function openSettings(
   dependencies?: Partial<SettingsDependencies>,
 ) {
   const file = join(userData, 'settings.json')
+  const tmpFile = file + '.tmp'
   const cipher = dependencies?.cipher ?? unavailableCipher
   const secrets = dependencies?.secrets ?? emptySecrets
   let readFailed = false
-  let current = await load(file).catch(() => {
+  const initial = await load(file).catch(() => {
     readFailed = true
-    return defaults()
+    return { settings: defaults(), hash: null }
   })
+  let current = initial.settings
+  let diskHash = initial.hash
+
+  if (!readFailed) {
+    await Promise.race([
+      Promise.resolve()
+        .then(() => secrets.reconcile(diskHash))
+        .catch(() => false),
+      delay(400),
+    ])
+  }
 
   function publish(next: AppSettings) {
     const previous = current.theme
@@ -187,10 +222,26 @@ export async function openSettings(
   }
 
   let pending = Promise.resolve()
+  let draining = false
+  let drainPromise: Promise<void> | undefined
+
+  function drain() {
+    draining = true
+    drainPromise ??= pending.then(
+      () => {},
+      () => {},
+    )
+    return drainPromise
+  }
+
   return {
+    getTheme() {
+      return current.theme
+    },
     async get() {
       await pending
       try {
+        await secrets.reconcile(diskHash)
         return withApiKeyFlags(current, new Set(await secrets.list()))
       } catch (error) {
         if (error instanceof RequestError) throw error
@@ -198,45 +249,84 @@ export async function openSettings(
       }
     },
     update(patch: UpdateSettingsRequest) {
+      if (draining) {
+        return Promise.reject(
+          new RequestError({ code: 'STORAGE_ERROR', message: 'Settings service is shutting down' }),
+        )
+      }
       const operation = pending.then(async () => {
         const keyUpdates = validateKeyUpdates(patch, cipher)
+        const ops: SecretCommitOperation[] = keyUpdates.map((update) => ({
+          providerId: update.id,
+          encryptedKey: update.value === null ? null : update.encrypted!,
+        }))
         try {
           // Defaults are safe to display during I/O failure, never to overwrite unread data.
           if (readFailed) {
-            // The recovered snapshot remains authoritative even if the following write fails.
-            publish(await load(file))
+            const reloaded = await load(file)
+            publish(reloaded.settings)
+            diskHash = reloaded.hash
             readFailed = false
           }
+          // Replay or discard a prior staged secret commit before any new write.
+          await secrets.reconcile(diskHash)
+          const beforeIds = new Set(await secrets.list())
           const next = merge(current, patch)
-          const beforeIds = await secrets.list()
-          const previous = new Map<string, Buffer | undefined>()
-          for (const update of keyUpdates) {
-            previous.set(update.id, await secrets.get(update.id))
+          const nextJson = JSON.stringify(next)
+          const nextHash = sha256(nextJson)
+
+          if (ops.length === 0) {
+            await writeFile(tmpFile, nextJson, 'utf8')
+            await rename(tmpFile, file)
+            diskHash = nextHash
+            publish(next)
+            return withApiKeyFlags(next, beforeIds)
+          }
+
+          await writeFile(tmpFile, nextJson, 'utf8')
+          try {
+            await secrets.stageCommit(nextHash, ops)
+          } catch (error) {
+            await unlink(tmpFile).catch(() => {})
+            throw error
           }
           try {
-            for (const update of keyUpdates) {
-              if (update.value === null) await secrets.delete(update.id)
-              else await secrets.set(update.id, update.encrypted ?? Buffer.alloc(0))
-            }
-            await writeFile(file + '.tmp', JSON.stringify(next), 'utf8')
-            await rename(file + '.tmp', file)
+            // The single commit point: until rename succeeds provider_secrets is untouched.
+            await rename(tmpFile, file)
           } catch (error) {
-            for (const update of keyUpdates) {
-              const old = previous.get(update.id)
-              try {
-                if (old === undefined) await secrets.delete(update.id)
-                else await secrets.set(update.id, old)
-              } catch {
-                // Best-effort rollback; keep the original failure.
-              }
+            await unlink(tmpFile).catch(() => {})
+            try {
+              await secrets.reconcile(diskHash)
+            } catch {
+              // A stale staging row is harmless; startup reconcile will discard it.
             }
             throw error
           }
+          diskHash = nextHash
           publish(next)
+          let finalized = false
+          try {
+            finalized = await secrets.finalizeCommit(nextHash)
+          } catch {
+            finalized = false
+          }
+          if (!finalized) {
+            try {
+              finalized = await secrets.reconcile(nextHash)
+            } catch {
+              finalized = false
+            }
+          }
+          if (!finalized) {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Cannot finalize API key update',
+            })
+          }
           const secretIds = new Set(beforeIds)
-          for (const update of keyUpdates) {
-            if (update.value === null) secretIds.delete(update.id)
-            else secretIds.add(update.id)
+          for (const op of ops) {
+            if (op.encryptedKey === null) secretIds.delete(op.providerId)
+            else secretIds.add(op.providerId)
           }
           return withApiKeyFlags(next, secretIds)
         } catch (error) {
@@ -250,11 +340,16 @@ export async function openSettings(
       )
       return operation
     },
+    drain,
+    shutdown() {
+      return drain()
+    },
     async getProviderApiKey(providerId: ModelProviderPresetId) {
       await pending
       if (!providerIds.includes(providerId)) return undefined
       let encrypted: Buffer | undefined
       try {
+        await secrets.reconcile(diskHash)
         encrypted = await secrets.get(providerId)
       } catch {
         throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key' })

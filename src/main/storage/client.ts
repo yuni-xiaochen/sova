@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Worker } from 'node:worker_threads'
+import { Worker, type WorkerOptions } from 'node:worker_threads'
 import { RequestError } from '../ipc/result.ts'
 import type {
   StorageMainMessage,
@@ -11,13 +11,13 @@ import type {
 
 export type StorageService = Omit<StorageRpcApi, 'getProviderSecret'> & {
   getProviderSecret(providerId: string): Promise<Buffer | undefined>
-  close(): Promise<void>
+  close(timeoutMs?: number): Promise<void>
 }
 
 export interface StorageClientOptions {
   dbPath: string
   workerUrl?: URL
-  workerOptions?: Omit<import('node:worker_threads').WorkerOptions, 'workerData'>
+  workerOptions?: Omit<WorkerOptions, 'workerData'>
 }
 
 interface PendingRequest {
@@ -30,18 +30,39 @@ function unavailable(message = 'Storage service unavailable') {
   return new RequestError({ code: 'STORAGE_ERROR', message })
 }
 
+function settleWithin<T>(promise: Promise<T>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      resolve(false)
+    }, Math.max(0, ms))
+    timer.unref?.()
+    promise.then(
+      () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(true)
+      },
+      () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(true)
+      },
+    )
+  })
+}
+
 export function createStorageClient(options: StorageClientOptions): StorageService {
   const workerUrl =
     options.workerUrl ?? pathToFileURL(join(import.meta.dirname, 'storage-worker.js'))
-  const worker = new Worker(workerUrl, {
-    ...options.workerOptions,
-    workerData: { dbPath: options.dbPath },
-  })
-
   const pending = new Map<number, PendingRequest>()
   let nextId = 1
   let state: 'open' | 'closing' | 'closed' | 'failed' = 'open'
-  let terminatedByClient = false
+  let currentWorker: Worker | undefined
   let closePromise: Promise<void> | undefined
   let lastFailure = unavailable()
 
@@ -52,37 +73,85 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
     for (const entry of entries) entry.reject(error)
   }
 
-  worker.on('message', (message: StorageWorkerMessage) => {
-    if (message.type === 'fatal') {
-      failAll(new RequestError(message.error))
-      if (state === 'open') state = 'failed'
-      return
+  function attachWorker(worker: Worker) {
+    worker.on('message', (message: StorageWorkerMessage) => {
+      if (currentWorker !== worker) return
+      if (message.type === 'fatal') {
+        failAll(new RequestError(message.error))
+        if (state === 'open') {
+          state = 'failed'
+          currentWorker = undefined
+          void worker.terminate().catch(() => {})
+        }
+        return
+      }
+      if (message.type !== 'response') return
+      const entry = pending.get(message.id)
+      if (!entry) return
+      pending.delete(message.id)
+      if (message.ok) entry.resolve(message.result)
+      else entry.reject(new RequestError(message.error))
+    })
+
+    worker.on('error', () => {
+      if (currentWorker !== worker) return
+      failAll(unavailable('Storage worker failed'))
+      if (state === 'open') {
+        state = 'failed'
+        currentWorker = undefined
+        void worker.terminate().catch(() => {})
+      }
+    })
+
+    worker.on('exit', () => {
+      if (currentWorker !== worker) return
+      if (pending.size > 0) failAll(unavailable('Storage worker stopped'))
+      if (state === 'open') {
+        state = 'failed'
+        currentWorker = undefined
+      }
+    })
+  }
+
+  function spawnWorker(): Worker | undefined {
+    try {
+      const worker = new Worker(workerUrl, {
+        ...options.workerOptions,
+        workerData: { dbPath: options.dbPath },
+      })
+      currentWorker = worker
+      attachWorker(worker)
+      return worker
+    } catch {
+      currentWorker = undefined
+      state = 'failed'
+      lastFailure = unavailable('Storage worker unavailable')
+      return undefined
     }
-    if (message.type !== 'response') return
-    const entry = pending.get(message.id)
-    if (!entry) return
-    pending.delete(message.id)
-    if (message.ok) entry.resolve(message.result)
-    else entry.reject(new RequestError(message.error))
-  })
+  }
 
-  worker.on('error', () => {
-    failAll(unavailable('Storage worker failed'))
-    if (state === 'open') state = 'failed'
-  })
+  function ensureWorker(): Worker | undefined {
+    if (state === 'closing' || state === 'closed') return undefined
+    if (state === 'open' && currentWorker) return currentWorker
+    state = 'open'
+    lastFailure = unavailable()
+    return spawnWorker()
+  }
 
-  worker.on('exit', () => {
-    if (pending.size > 0) failAll(unavailable('Storage worker stopped'))
-    if (!terminatedByClient && state === 'open') state = 'failed'
-  })
+  // Start eagerly so initialization failures surface on the first request and
+  // can be retried lazily without blocking desktop startup.
+  spawnWorker()
 
   function call<M extends StorageMethod>(
     method: M,
     ...args: Parameters<StorageRpcApi[M]>
   ): Promise<Awaited<ReturnType<StorageRpcApi[M]>>> {
-    if (state !== 'open') {
+    const worker = ensureWorker()
+    if (!worker) {
       return Promise.reject(
-        state === 'closing' ? unavailable('Storage service is closing') : lastFailure,
+        state === 'closing' || state === 'closed'
+          ? unavailable('Storage service is closing')
+          : lastFailure,
       )
     }
     const id = nextId++
@@ -111,59 +180,68 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
       worker.postMessage(message)
     } catch {
       pending.delete(id)
+      if (currentWorker === worker) {
+        currentWorker = undefined
+        state = 'failed'
+        void worker.terminate().catch(() => {})
+      }
       rejectEntry(unavailable('Storage worker stopped'))
     }
     return promise as Promise<Awaited<ReturnType<StorageRpcApi[M]>>>
   }
 
-  function close(): Promise<void> {
+  function close(timeoutMs = 5000): Promise<void> {
     if (closePromise) return closePromise
-    const failed = state === 'failed'
+    const wasFailed = state === 'failed'
     state = 'closing'
     closePromise = (async () => {
-      await Promise.allSettled([...pending.values()].map((entry) => entry.settled))
-      if (failed) {
-        terminatedByClient = true
-        await worker.terminate().catch(() => {})
-        state = 'closed'
-        return
+      const deadline = Date.now() + Math.max(0, timeoutMs)
+      const remaining = () => Math.max(0, deadline - Date.now())
+      let timedOut = false
+      const pendingSettled = [...pending.values()].map((entry) => entry.settled)
+      if (pendingSettled.length > 0) {
+        const settled = await settleWithin(Promise.allSettled(pendingSettled), remaining())
+        if (!settled) {
+          timedOut = true
+          failAll(unavailable('Storage service close timed out'))
+        }
       }
-      const id = nextId++
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          pending.delete(id)
-          resolve()
-        }, 5000)
-        timer.unref()
-        let resolveSettled!: () => void
-        const settled = new Promise<void>((settle) => {
-          resolveSettled = settle
+      if (!timedOut && !wasFailed && currentWorker) {
+        const worker = currentWorker
+        const id = nextId++
+        let resolveClose!: () => void
+        const closeDone = new Promise<void>((resolve) => {
+          resolveClose = resolve
         })
         pending.set(id, {
-          resolve: () => {
-            clearTimeout(timer)
-            resolve()
-            resolveSettled()
-          },
-          reject: () => {
-            clearTimeout(timer)
-            resolve()
-            resolveSettled()
-          },
-          settled,
+          resolve: () => resolveClose(),
+          reject: () => resolveClose(),
+          settled: closeDone,
         })
         const message: StorageMainMessage = { type: 'close', id }
         try {
           worker.postMessage(message)
         } catch {
-          clearTimeout(timer)
           pending.delete(id)
-          resolve()
-          resolveSettled()
+          resolveClose()
         }
-      })
-      terminatedByClient = true
-      await worker.terminate().catch(() => {})
+        const settled = await settleWithin(closeDone, remaining())
+        if (!settled) {
+          timedOut = true
+          failAll(unavailable('Storage service close timed out'))
+        }
+      }
+      if (pending.size > 0) {
+        failAll(unavailable(timedOut ? 'Storage service close timed out' : 'Storage service is closing'))
+      }
+      const worker = currentWorker
+      currentWorker = undefined
+      if (worker) {
+        await settleWithin(
+          worker.terminate().catch(() => 0),
+          remaining(),
+        )
+      }
       state = 'closed'
     })()
     return closePromise
@@ -195,6 +273,9 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
     hasProviderSecret: (providerId) => call('hasProviderSecret', providerId),
     listProviderSecrets: () => call('listProviderSecrets'),
     deleteProviderSecret: (providerId) => call('deleteProviderSecret', providerId),
+    stageSecretCommit: (settingsHash, ops) => call('stageSecretCommit', settingsHash, ops),
+    finalizePendingSecretCommit: (settingsHash) => call('finalizePendingSecretCommit', settingsHash),
+    reconcilePendingSecrets: (settingsHash) => call('reconcilePendingSecrets', settingsHash),
     close,
   }
 }

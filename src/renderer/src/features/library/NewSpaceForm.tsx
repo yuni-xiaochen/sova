@@ -1,21 +1,35 @@
 import { Plus, X } from 'lucide-react'
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { CourseSpace } from '../../../../shared/index.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { createSpace } from './actions.ts'
 import { SPACE_CATEGORIES } from './constants.ts'
 
 interface NewSpaceFormProps {
-  onDone: () => void
+  instanceId: number
+  onBusyChange?: (busy: boolean) => void
+  onDone: (instanceId: number) => void
 }
 
-export function NewSpaceForm({ onDone }: NewSpaceFormProps) {
+export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormProps) {
   const [name, setName] = useState('')
   const [category, setCategory] = useState<CourseSpace['category']>('course')
   const [semester, setSemester] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [nameError, setNameError] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
+  const alive = useRef(true)
+
+  useEffect(() => {
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  function cancel() {
+    if (submitting) return
+    onDone(instanceId)
+  }
 
   async function submit() {
     if (submitting) return
@@ -26,15 +40,19 @@ export function NewSpaceForm({ onDone }: NewSpaceFormProps) {
     }
     setNameError(false)
     setSubmitting(true)
+    onBusyChange?.(true)
     const created = await createSpace({ name, category, semester })
+    if (!alive.current) return
     setSubmitting(false)
-    if (created) onDone()
+    onBusyChange?.(false)
+    if (created) onDone(instanceId)
   }
 
   function onInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Escape') {
+      if (submitting) return
       event.preventDefault()
-      onDone()
+      cancel()
       return
     }
     if (event.key !== 'Enter') return
@@ -45,8 +63,9 @@ export function NewSpaceForm({ onDone }: NewSpaceFormProps) {
 
   function onFormKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape') {
+      if (submitting) return
       event.preventDefault()
-      onDone()
+      cancel()
     }
   }
 
@@ -61,6 +80,7 @@ export function NewSpaceForm({ onDone }: NewSpaceFormProps) {
           value={name}
           autoFocus
           maxLength={80}
+          disabled={submitting}
           onChange={(event) => {
             setName(event.target.value)
             if (nameError) setNameError(false)
@@ -78,6 +98,7 @@ export function NewSpaceForm({ onDone }: NewSpaceFormProps) {
           className="field"
           aria-label="空间分类"
           value={category}
+          disabled={submitting}
           onChange={(event) => setCategory(event.target.value as CourseSpace['category'])}
         >
           {SPACE_CATEGORIES.map((option) => (
@@ -92,12 +113,13 @@ export function NewSpaceForm({ onDone }: NewSpaceFormProps) {
           placeholder="学期（可选）"
           value={semester}
           maxLength={40}
+          disabled={submitting}
           onChange={(event) => setSemester(event.target.value)}
           onKeyDown={onInputKeyDown}
         />
       </div>
       <div className="form-actions">
-        <Button type="button" onClick={onDone} disabled={submitting}>
+        <Button type="button" onClick={cancel} disabled={submitting}>
           <X />
           取消
         </Button>

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it, vi } from 'vitest'
@@ -26,16 +26,17 @@ describe('schema migrations and database pragmas', () => {
       expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
       expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
       expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
-      expect(db.pragma('user_version', { simple: true })).toBe(1)
+      expect(db.pragma('user_version', { simple: true })).toBe(2)
 
       const rows = db
         .prepare<unknown[], { version: number; name: string; applied_at: string }>(
           'SELECT version, name, applied_at FROM schema_migrations',
         )
         .all()
-      expect(rows).toHaveLength(1)
+      expect(rows).toHaveLength(2)
       expect(rows[0]).toMatchObject({ version: 1, name: 'initial_storage' })
-      expect(Number.isFinite(Date.parse(rows[0]!.applied_at))).toBe(true)
+      expect(rows[1]).toMatchObject({ version: 2, name: 'pending_secret_commits' })
+      expect(rows.every((row) => Number.isFinite(Date.parse(row.applied_at)))).toBe(true)
 
       const tables = db
         .prepare<unknown[], { name: string }>(
@@ -51,6 +52,7 @@ describe('schema migrations and database pragmas', () => {
         'card_tags',
         'card_relations',
         'provider_secrets',
+        'pending_secret_commits',
         'cards_fts',
         'schema_migrations',
       ]) {
@@ -90,10 +92,10 @@ describe('schema migrations and database pragmas', () => {
     }
 
     const reopened = openDatabase(dbPath)
-    expect(reopened.pragma('user_version', { simple: true })).toBe(1)
+    expect(reopened.pragma('user_version', { simple: true })).toBe(2)
     expect(
       reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get(),
-    ).toEqual({ count: 1 })
+    ).toEqual({ count: 2 })
     reopened.close()
   })
 
@@ -346,7 +348,7 @@ describe('FTS5 card search', () => {
 
     const card1 = repository.createCard({
       title: 'Matrix Factorization',
-      body: '矩阵分解与奇异值分解 SVD',
+      body: '矩阵分解与奇异值分解 SVD école',
       tags: ['线性代数', 'AI'],
       source: { documentId: docA.id, documentTitle: docA.title, page: 1 },
     })
@@ -386,7 +388,18 @@ describe('FTS5 card search', () => {
     expect(ids('ai')).toEqual([card1.id])
     expect(ids('AI')).toEqual([card1.id])
     expect(ids('矩阵', { limit: 1 })).toHaveLength(1)
+    expect(ids('école AI')).toEqual([card1.id])
+    expect(ids('ÉCOLE ai')).toEqual([card1.id])
 
+    await expectCode(() => repository.searchCards({ query: 'a\u0000b' }), 'INVALID_INPUT')
+    await expectCode(() => repository.searchCards({ query: 'a'.repeat(501) }), 'INVALID_INPUT')
+    await expectCode(
+      () =>
+        repository.searchCards({
+          query: Array.from({ length: 33 }, () => 'abc').join(' '),
+        }),
+      'INVALID_INPUT',
+    )
     for (const special of ['C++', 'a:b', 'NOT (', '*', '"', '"""', '"quoted"', 'AND OR NOT', 'title:foo', '100%_', 'a\\b']) {
       expect(() => repository.searchCards({ query: special })).not.toThrow()
     }
@@ -561,6 +574,9 @@ describe('worker RPC storage client', () => {
       expect((error as RequestError).error.code).toBe('STORAGE_ERROR')
       expect((error as Error).message).not.toContain(dir)
     }
+    await rm(directoryPath, { recursive: true, force: true })
+    expect(await client.listSpaces()).toEqual([])
+    expect((await client.createSpace({ name: '恢复', category: 'course' })).name).toBe('恢复')
     await client.close()
   })
 })

@@ -102,6 +102,9 @@ async function startDesktop(recoverDark = false) {
       getProviderSecret: async () => undefined,
       setProviderSecret: async () => {},
       deleteProviderSecret: async () => {},
+      stageSecretCommit: async () => {},
+      finalizePendingSecretCommit: async () => true,
+      reconcilePendingSecrets: async () => false,
       close: async () => {},
     }),
   }))
@@ -111,6 +114,7 @@ async function startDesktop(recoverDark = false) {
       whenReady: async () => {},
       getPath: () => dir,
       isPackaged: true,
+      quit: vi.fn(),
     }),
     safeStorage: {
       isEncryptionAvailable: () => true,

@@ -4,7 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } from 'e
 import type { OpenDialogOptions } from 'electron'
 import type { ThemeMode } from '../shared/ipc.ts'
 import { registerIpc } from './ipc/index.ts'
-import { openSettings } from './ipc/settings.ts'
+import { openSettings, type Settings } from './ipc/settings.ts'
 import { installMenu } from './menu.ts'
 import { developmentEntry } from './renderer-url.ts'
 import { createStorageClient } from './storage/client.ts'
@@ -86,26 +86,52 @@ async function choosePdfFile() {
   return result.filePaths[0] ?? null
 }
 
-function manageQuit(storage: ReturnType<typeof createStorageClient>) {
-  let storageClosed = false
+function waitForDrain(drain: Promise<void>) {
+  return Promise.race([
+    drain,
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 3000)
+      timer.unref?.()
+    }),
+  ])
+}
+
+function manageQuit(
+  storage: ReturnType<typeof createStorageClient>,
+  getSettings: () => Settings | undefined,
+) {
+  let closed = false
   let closing: Promise<void> | undefined
   function beginClose() {
-    closing ??= storage.close().catch(() => {})
+    closing ??= (async () => {
+      try {
+        const settings = getSettings()
+        if (settings) await waitForDrain(settings.drain())
+      } catch {
+        // Continue closing storage even when settings draining fails.
+      }
+      try {
+        await storage.close()
+      } catch {
+        // Quit must remain bounded even when storage teardown fails.
+      }
+    })()
     return closing
   }
   function finishQuit() {
     void beginClose().finally(() => {
-      storageClosed = true
+      if (closed) return
+      closed = true
       app.quit()
     })
   }
   app.on('before-quit', (event) => {
-    if (storageClosed) return
+    if (closed) return
     event.preventDefault()
     if (!closing) finishQuit()
   })
   app.on('will-quit', (event) => {
-    if (storageClosed) return
+    if (closed) return
     event.preventDefault()
     if (!closing) finishQuit()
   })
@@ -114,13 +140,15 @@ function manageQuit(storage: ReturnType<typeof createStorageClient>) {
 async function start() {
   const userData = app.getPath('userData')
   const storage = createStorageClient({ dbPath: join(userData, 'sova.db') })
-  manageQuit(storage)
+  let activeSettings: Settings | undefined
+  manageQuit(storage, () => activeSettings)
   const cipher = createElectronSecretCipher(safeStorage)
   const settings = await openSettings(userData, applyTheme, {
     cipher,
     secrets: createStorageSecretStore(storage),
   })
-  applyTheme((await settings.get()).theme)
+  activeSettings = settings
+  applyTheme(settings.getTheme())
   nativeTheme.on('updated', refreshBackground)
   registerIpc(ipcMain, settings, () => win?.webContents, storage, choosePdfFile)
   installMenu(async (theme) => {
@@ -146,5 +174,10 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })
-  void app.whenReady().then(start)
+  void app.whenReady()
+    .then(start)
+    .catch(() => {
+      dialog.showErrorBox('sova', '应用启动失败，请稍后重试')
+      app.quit()
+    })
 }

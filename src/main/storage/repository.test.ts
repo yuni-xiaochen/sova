@@ -1,4 +1,7 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { inspectPdf } from './pdf-inspect.ts'
 import { createRepository, expectCode, workspace, writePdf } from './test-harness.ts'
 
 describe('repository highlights, cards and cascades', () => {
@@ -126,6 +129,20 @@ describe('repository highlights, cards and cascades', () => {
     await expectCode(
       () =>
         repository.createCard({
+          title: '跨页高亮',
+          body: 'x',
+          source: {
+            documentId: docA.id,
+            documentTitle: docA.title,
+            page: 1,
+            highlightId: highlightA.id,
+          },
+        }),
+      'INVALID_INPUT',
+    )
+    await expectCode(
+      () =>
+        repository.createCard({
           title: '缺高亮',
           body: 'x',
           source: {
@@ -230,5 +247,67 @@ describe('repository highlights, cards and cascades', () => {
     expect(repository.listCards({}).find((card) => card.id === cardC.id)!.source).toBeUndefined()
     expect(repository.listCards({}).find((card) => card.id === cardB.id)!.source).toBeUndefined()
     expect(repository.listDocuments({}).map((document) => document.id)).toEqual([docB.id])
+  })
+})
+
+describe('PDF import consistency and streaming boundaries', () => {
+  it('revalidates the space when it is deleted during hashing', async () => {
+    const dir = await workspace()
+    const repository = createRepository(dir)
+    const space = repository.createSpace({ name: '临时', category: 'course' })
+    const { path: pdfPath } = await writePdf(dir, 'race.pdf', 2, 'race-space')
+    const pending = repository.importPdf({ spaceId: space.id, filePath: pdfPath })
+    repository.deleteSpace({ spaceId: space.id })
+    await expectCode(() => pending, 'NOT_FOUND')
+    expect(repository.listDocuments({})).toEqual([])
+  })
+
+  it('stores only one document for concurrent imports of the same content', async () => {
+    const dir = await workspace()
+    const repository = createRepository(dir)
+    const spaceA = repository.createSpace({ name: 'A', category: 'course' })
+    const spaceB = repository.createSpace({ name: 'B', category: 'research' })
+    const { path: pdfPath } = await writePdf(dir, 'same.pdf', 3, 'same-content')
+    const [first, second] = await Promise.all([
+      repository.importPdf({ spaceId: spaceA.id, filePath: pdfPath }),
+      repository.importPdf({ spaceId: spaceB.id, filePath: pdfPath }),
+    ])
+    expect([first.duplicated, second.duplicated].sort()).toEqual([false, true])
+    expect(first.document.id).toBe(second.document.id)
+    expect(repository.listDocuments({})).toHaveLength(1)
+  })
+
+  it('never miscounts a /Type /Pages dictionary split across a 64 KiB chunk boundary', async () => {
+    const dir = await workspace()
+    const boundary = 64 * 1024
+    const header = '%PDF-1.4\n%'
+    const marker = '/Type /Page'
+    const firstChunk =
+      header + 'A'.repeat(boundary - header.length - marker.length) + marker
+    expect(Buffer.byteLength(firstChunk, 'latin1')).toBe(boundary)
+    const splitTree = join(dir, 'split-pages.pdf')
+    await writeFile(
+      splitTree,
+      Buffer.concat([
+        Buffer.from(firstChunk, 'latin1'),
+        Buffer.from('s /Count 2 >>\n%%EOF\n', 'latin1'),
+      ]),
+    )
+    expect((await inspectPdf(splitTree)).pageCount).toBe(2)
+
+    const pageHeader = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 5 >>\nendobj\n%'
+    const pageMarker = '/Type /Page'
+    const splitPageChunk =
+      pageHeader + 'B'.repeat(boundary - pageHeader.length - pageMarker.length) + pageMarker
+    expect(Buffer.byteLength(splitPageChunk, 'latin1')).toBe(boundary)
+    const splitPage = join(dir, 'split-page.pdf')
+    await writeFile(
+      splitPage,
+      Buffer.concat([
+        Buffer.from(splitPageChunk, 'latin1'),
+        Buffer.from(' /Parent 2 0 R\n%%EOF\n', 'latin1'),
+      ]),
+    )
+    expect((await inspectPdf(splitPage)).pageCount).toBe(1)
   })
 })

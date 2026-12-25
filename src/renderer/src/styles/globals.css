@@ -292,7 +292,7 @@ progress::-webkit-progress-value {
   }
 }
 
-@container sidebar (width < 210px) {
+@container sidebar (max-width: 210px) {
   .sidebar-detail {
     display: none;
   }
@@ -301,6 +301,20 @@ progress::-webkit-progress-value {
   }
   footer.toolbar {
     justify-content: center;
+  }
+  .form-actions,
+  .confirm-actions {
+    flex-wrap: wrap;
+  }
+  .form-actions .control,
+  .confirm-actions .control {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-inline: 4px;
+  }
+  .section-header {
+    gap: 4px;
+    padding-inline: 4px;
   }
 }
 @container reader (width < 440px) {
@@ -619,4 +633,37 @@ select.field {
   .row-action:active {
     transform: none;
   }
+}
+
+.notice-action {
+  flex: none;
+  align-self: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  color: var(--accent);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  background: var(--bg-surface);
+  box-shadow: var(--ring-card);
+  cursor: pointer;
+  transition:
+    color var(--duration-fast),
+    background-color var(--duration-fast);
+}
+.notice-action:hover {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+.virtual-list {
+  position: relative;
+  width: 100%;
+}
+.virtual-row,
+.virtual-confirm {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.virtual-confirm {
+  z-index: 1;
 }
