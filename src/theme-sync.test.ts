@@ -77,6 +77,9 @@ async function startDesktop(recoverDark = false) {
   if (recoverDark) {
     await (await openSettings(dir)).update({ theme: 'dark' })
     read.mockClear()
+    // Settings stay unreadable through the initial startup read and the follow-up read triggered
+    // by the watchTheme settings.get() recovery attempt.
+    read.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
     read.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
     menuWrite.release()
     response.release()

@@ -1,7 +1,7 @@
 const TYPE_CODES = [47, 84, 121, 112, 101] // /Type
 const COUNT_CODES = [47, 67, 111, 117, 110, 116] // /Count
 const MAX_PROBES = 8
-const PROBE_WINDOW = 512
+const PROBE_INTERVAL_BUDGET = 4096
 const MAX_COUNT = 2_147_483_647
 
 function isWhitespace(code: number) {
@@ -38,6 +38,8 @@ interface CountProbe {
   remaining: number
   matched: number
   value: number
+  depth: number
+  pendingAngle: 0 | 1 | 2
 }
 
 /**
@@ -140,7 +142,14 @@ export class PdfPageScanner {
 
   private startProbe() {
     if (this.probes.length >= MAX_PROBES) this.probes.shift()
-    this.probes.push({ phase: 'search', remaining: PROBE_WINDOW, matched: 0, value: 0 })
+    this.probes.push({
+      phase: 'search',
+      remaining: PROBE_INTERVAL_BUDGET,
+      matched: 0,
+      value: 0,
+      depth: 1,
+      pendingAngle: 0,
+    })
   }
 
   private feedProbes(code: number) {
@@ -152,30 +161,88 @@ export class PdfPageScanner {
     this.probes = kept
   }
 
+  private chargeProbe(probe: CountProbe, amount: number) {
+    probe.remaining -= amount
+    return probe.remaining >= 0
+  }
+
+  private trackDictionaryDepth(probe: CountProbe, code: number) {
+    if (code === 60) {
+      if (probe.pendingAngle === 1) {
+        probe.depth++
+        probe.pendingAngle = 0
+      } else {
+        probe.pendingAngle = 1
+      }
+      return true
+    }
+    if (code === 62) {
+      if (probe.pendingAngle === 2) {
+        probe.pendingAngle = 0
+        probe.depth--
+        return probe.depth > 0
+      }
+      probe.pendingAngle = 2
+      return true
+    }
+    probe.pendingAngle = 0
+    return true
+  }
+
+  private resetProbeSearch(probe: CountProbe, code: number) {
+    probe.phase = 'search'
+    if (code === 47) {
+      probe.matched = 1
+      return true
+    }
+    probe.matched = 0
+    if (isWhitespace(code)) return true
+    return this.chargeProbe(probe, 1)
+  }
+
   private feedProbe(probe: CountProbe, code: number) {
+    if (!this.trackDictionaryDepth(probe, code)) return false
     if (probe.phase === 'search') {
+      if (isWhitespace(code)) {
+        // Whitespace never consumes interval budget.
+        if (probe.matched > 0) {
+          const charged = probe.matched
+          probe.matched = 0
+          return this.chargeProbe(probe, charged)
+        }
+        return true
+      }
       if (code === COUNT_CODES[probe.matched]) {
         probe.matched++
         if (probe.matched === COUNT_CODES.length) {
           probe.phase = 'countWs'
           probe.matched = 0
-          return true
+          probe.value = 0
         }
-      } else {
-        probe.matched = code === 47 ? 1 : 0
+        // Matching /Count itself never consumes interval budget.
+        return true
       }
-      probe.remaining--
-      return probe.remaining >= 0
+      if (probe.matched > 0) {
+        const charged = probe.matched
+        if (code === 47) {
+          probe.matched = 1
+          return this.chargeProbe(probe, charged)
+        }
+        probe.matched = 0
+        return this.chargeProbe(probe, charged + 1)
+      }
+      if (code === 47) {
+        probe.matched = 1
+        return true
+      }
+      return this.chargeProbe(probe, 1)
     }
     if (probe.phase === 'countWs') {
       if (isWhitespace(code)) {
         probe.phase = 'afterWs'
         return true
       }
-      probe.phase = 'search'
-      probe.matched = code === 47 ? 1 : 0
-      probe.remaining--
-      return probe.remaining >= 0
+      return this.resetProbeSearch(probe, code)
     }
     if (probe.phase === 'afterWs') {
       if (isWhitespace(code)) return true
@@ -184,10 +251,7 @@ export class PdfPageScanner {
         probe.value = code - 48
         return true
       }
-      probe.phase = 'search'
-      probe.matched = code === 47 ? 1 : 0
-      probe.remaining--
-      return probe.remaining >= 0
+      return this.resetProbeSearch(probe, code)
     }
     if (isDigit(code)) {
       if (probe.value <= MAX_COUNT) probe.value = probe.value * 10 + (code - 48)

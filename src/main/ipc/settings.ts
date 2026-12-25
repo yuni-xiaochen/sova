@@ -228,14 +228,15 @@ export async function openSettings(
     disk = { kind: 'unreadable' }
   }
 
-  if (disk.kind !== 'unreadable') {
-    const value = reconcileValue(disk) ?? null
-    await Promise.race([
-      Promise.resolve()
-        .then(() => secrets.reconcile(value))
-        .catch(() => false),
-      delay(400),
-    ])
+  let tail: Promise<void> = Promise.resolve()
+
+  function enqueue<T>(task: () => Promise<T> | T): Promise<T> {
+    const run = tail.then(task)
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   function publish(next: AppSettings) {
@@ -259,36 +260,42 @@ export async function openSettings(
     }
   }
 
-  async function recoverDiskForRead(): Promise<boolean> {
-    if (disk.kind !== 'unreadable' && !verifyDisk) return true
-    let pending = verifyDisk
-    if (!pending) {
-      try {
-        pending = await secrets.hasPendingCommit()
-      } catch {
-        return false
-      }
-    }
-    if (!pending) return false
-    return recoverDisk(true)
-  }
-
   async function reconcileCurrentDisk() {
     const value = reconcileValue(disk)
     if (value === undefined) return false
     return secrets.reconcile(value)
   }
 
-  let pending = Promise.resolve()
+  async function prepareRead() {
+    if (disk.kind === 'unreadable' || verifyDisk) {
+      if (await recoverDisk(true)) await reconcileCurrentDisk()
+      return
+    }
+    await reconcileCurrentDisk()
+  }
+
+  if (disk.kind !== 'unreadable') {
+    const value = reconcileValue(disk) ?? null
+    const initial = enqueue(() =>
+      Promise.resolve()
+        .then(() => secrets.reconcile(value))
+        .catch(() => false),
+    )
+    await Promise.race([initial.then(() => undefined, () => undefined), delay(400)])
+  }
+
   let draining = false
   let drainPromise: Promise<void> | undefined
 
   function drain() {
     draining = true
-    drainPromise ??= pending.then(
-      () => {},
-      () => {},
-    )
+    drainPromise ??= (async () => {
+      let observed: Promise<void>
+      do {
+        observed = tail
+        await observed
+      } while (observed !== tail)
+    })()
     return drainPromise
   }
 
@@ -296,15 +303,16 @@ export async function openSettings(
     getTheme() {
       return current.theme
     },
-    async get() {
-      await pending
-      try {
-        if (await recoverDiskForRead()) await reconcileCurrentDisk()
-        return withApiKeyFlags(current, new Set(await secrets.list()))
-      } catch (error) {
-        if (error instanceof RequestError) throw error
-        throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key status' })
-      }
+    get() {
+      return enqueue(async () => {
+        try {
+          await prepareRead()
+          return withApiKeyFlags(current, new Set(await secrets.list()))
+        } catch (error) {
+          if (error instanceof RequestError) throw error
+          throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key status' })
+        }
+      })
     },
     update(patch: UpdateSettingsRequest) {
       if (draining) {
@@ -312,7 +320,7 @@ export async function openSettings(
           new RequestError({ code: 'STORAGE_ERROR', message: 'Settings service is shutting down' }),
         )
       }
-      const operation = pending.then(async () => {
+      return enqueue(async () => {
         const keyUpdates = validateKeyUpdates(patch, cipher)
         const ops: SecretCommitOperation[] = keyUpdates.map((update) => ({
           providerId: update.id,
@@ -391,32 +399,28 @@ export async function openSettings(
           throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot save settings' })
         }
       })
-      pending = operation.then(
-        () => {},
-        () => {},
-      )
-      return operation
     },
     drain,
     shutdown() {
       return drain()
     },
-    async getProviderApiKey(providerId: ModelProviderPresetId) {
-      await pending
-      if (!providerIds.includes(providerId)) return undefined
-      let encrypted: Buffer | undefined
-      try {
-        if (await recoverDiskForRead()) await reconcileCurrentDisk()
-        encrypted = await secrets.get(providerId)
-      } catch {
-        throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key' })
-      }
-      if (!encrypted) return undefined
-      try {
-        return cipher.decryptString(Buffer.from(encrypted))
-      } catch {
-        throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot decrypt API key' })
-      }
+    getProviderApiKey(providerId: ModelProviderPresetId) {
+      return enqueue(async () => {
+        if (!providerIds.includes(providerId)) return undefined
+        let encrypted: Buffer | undefined
+        try {
+          await prepareRead()
+          encrypted = await secrets.get(providerId)
+        } catch {
+          throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read API key' })
+        }
+        if (!encrypted) return undefined
+        try {
+          return cipher.decryptString(Buffer.from(encrypted))
+        } catch {
+          throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot decrypt API key' })
+        }
+      })
     },
   }
 }

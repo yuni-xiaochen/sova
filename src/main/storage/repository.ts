@@ -191,18 +191,20 @@ export class StorageRepository {
         }
         const deletedDocumentIds = children.map((child) => child.id)
         if (deletedDocumentIds.length > 0) {
-          const placeholders = deletedDocumentIds.map(() => '?').join(', ')
           this.db
             .prepare(
               `UPDATE cards
                SET source_document_id = NULL, source_document_title = NULL, source_page = NULL,
                    source_quote = NULL, source_highlight_id = NULL
-               WHERE source_document_id IN (${placeholders})`,
+               WHERE source_document_id IN (SELECT id FROM documents WHERE space_id = ?)`,
             )
-            .run(...deletedDocumentIds)
+            .run(input.spaceId)
           this.db
-            .prepare(`DELETE FROM highlights WHERE document_id IN (${placeholders})`)
-            .run(...deletedDocumentIds)
+            .prepare(
+              `DELETE FROM highlights
+               WHERE document_id IN (SELECT id FROM documents WHERE space_id = ?)`,
+            )
+            .run(input.spaceId)
           this.db.prepare('DELETE FROM documents WHERE space_id = ?').run(input.spaceId)
         }
         this.db.prepare('DELETE FROM spaces WHERE id = ?').run(input.spaceId)

@@ -1,6 +1,8 @@
 import { writeFile } from 'node:fs/promises'
+import Database from 'better-sqlite3'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { PdfPageScanner } from './pdf-scan.ts'
 import { inspectPdf } from './pdf-inspect.ts'
 import { createRepository, expectCode, workspace, writePdf } from './test-harness.ts'
 
@@ -334,5 +336,124 @@ describe('PDF import consistency and streaming boundaries', () => {
       Buffer.from('%PDF-1.4\n/Type' + ' '.repeat(4096) + '/Pages /Count 7 >>\n%%EOF\n', 'latin1'),
     )
     expect((await inspectPdf(longTree)).pageCount).toBe(7)
+  })
+
+  it('handles /Count probes with 507/508/512/4096-byte whitespace gaps and preserves page progress', async () => {
+    const dir = await workspace()
+    const repository = createRepository(dir)
+    const space = repository.createSpace({ name: '探测', category: 'course' })
+    for (const gap of [507, 508, 512, 4096]) {
+      const text = `%PDF-1.4\n1 0 obj\n<< /Type /Pages /Kids []${' '.repeat(gap)}/Count 7 >>\nendobj\n%%EOF\n`
+      const file = join(dir, `gap-${gap}.pdf`)
+      await writeFile(file, Buffer.from(text, 'latin1'))
+      expect((await inspectPdf(file)).pageCount, `gap ${gap}`).toBe(7)
+      const scanner = new PdfPageScanner()
+      for (const char of text) scanner.feed(char)
+      scanner.end()
+      expect(scanner.pageTreeCount, `byte-by-byte ${gap}`).toBe(7)
+    }
+
+    const boundary = 64 * 1024
+    const pageToken = '/Type /Pages'
+    const prefix = '%PDF-1.4\n%'
+    const fillerLength = boundary - 20 - pageToken.length - prefix.length
+    const crossChunk =
+      prefix +
+      'A'.repeat(fillerLength) +
+      pageToken +
+      ' '.repeat(20) +
+      ' '.repeat(4076) +
+      '/Count 7 >>\n%%EOF\n'
+    const crossFile = join(dir, 'cross-chunk-count.pdf')
+    await writeFile(crossFile, Buffer.from(crossChunk, 'latin1'))
+    expect((await inspectPdf(crossFile)).pageCount).toBe(7)
+
+    const imported = await repository.importPdf({ spaceId: space.id, filePath: crossFile })
+    expect(imported.document.pageCount).toBe(7)
+    expect(
+      repository.updateDocumentProgress({ documentId: imported.document.id, lastReadPage: 2 })
+        .lastReadPage,
+    ).toBe(2)
+
+    const exactBudget = `%PDF-1.4\n/Type /Pages ${'A'.repeat(4096)}/Count 7 >>\n%%EOF\n`
+    const budgetFile = join(dir, 'budget-4096.pdf')
+    await writeFile(budgetFile, Buffer.from(exactBudget, 'latin1'))
+    expect((await inspectPdf(budgetFile)).pageCount).toBe(7)
+    const overBudget = `%PDF-1.4\n/Type /Pages ${'A'.repeat(4097)}/Count 7 >>\n%%EOF\n`
+    const overFile = join(dir, 'budget-4097.pdf')
+    await writeFile(overFile, Buffer.from(overBudget, 'latin1'))
+    expect((await inspectPdf(overFile)).pageCount).toBe(1)
+  })
+
+  it('stops a /Pages count probe at the matching unnested dictionary close', async () => {
+    const dir = await workspace()
+    const nested = join(dir, 'nested-pages.pdf')
+    await writeFile(
+      nested,
+      Buffer.from(
+        '%PDF-1.4\n<< /Type /Pages << /Nested << /X 1 >> >> /Count 7 >>\n%%EOF\n',
+        'latin1',
+      ),
+    )
+    expect((await inspectPdf(nested)).pageCount).toBe(7)
+    const closed = join(dir, 'closed-pages.pdf')
+    await writeFile(
+      closed,
+      Buffer.from('%PDF-1.4\n<< /Type /Pages << /X 1 >> >> /Count 7 >>\n%%EOF\n', 'latin1'),
+    )
+    expect((await inspectPdf(closed)).pageCount).toBe(1)
+  })
+
+  it('cascades spaces with tens of thousands of documents without SQL parameter limits', async () => {
+    const dir = await workspace()
+    const repository = createRepository(dir)
+    const space = repository.createSpace({ name: 'bulk', category: 'course' })
+    const { path: pdfPath } = await writePdf(dir, 'bulk-one.pdf', 2, 'bulk-one')
+    const doc = (await repository.importPdf({ spaceId: space.id, filePath: pdfPath })).document
+    const highlight = repository.createHighlight({
+      anchor: { documentId: doc.id, page: 1, exactQuote: '原文' },
+      color: 'yellow',
+    })
+    repository.createCard({
+      title: '批量来源',
+      body: '内容',
+      source: {
+        documentId: doc.id,
+        documentTitle: doc.title,
+        page: 1,
+        highlightId: highlight.id,
+      },
+    })
+    const raw = new Database(join(dir, 'sova.db'))
+    const now = new Date().toISOString()
+    const insert = raw.prepare(
+      `INSERT INTO documents
+        (id, space_id, title, kind, file_path, content_hash, page_count, last_read_page,
+         tags_json, created_at, updated_at)
+       VALUES (?, ?, ?, 'pdf', ?, ?, 1, 1, '[]', ?, ?)`,
+    )
+    const extra = 33_000
+    raw.transaction(() => {
+      for (let index = 0; index < extra; index++) {
+        insert.run(
+          `bulk-doc-${index}`,
+          space.id,
+          `Bulk ${index}`,
+          `C:\\bulk\\${index}.pdf`,
+          `bulk-hash-${index}`,
+          now,
+          now,
+        )
+      }
+    })()
+    raw.close()
+
+    const result = repository.deleteSpace({ spaceId: space.id, cascadeDocuments: true })
+    expect(result.deletedDocumentIds).toHaveLength(extra + 1)
+    expect(result.deletedDocumentIds).toContain(doc.id)
+    expect(repository.listDocuments({})).toEqual([])
+    expect(repository.listHighlightsByDocument({ documentId: doc.id })).toEqual([])
+    expect(repository.listCards({})[0]!.source).toBeUndefined()
+    expect(repository.listSpaces()).toEqual([])
   })
 })
