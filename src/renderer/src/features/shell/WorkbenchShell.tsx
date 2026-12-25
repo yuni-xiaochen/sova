@@ -1,10 +1,11 @@
 import { Tooltip } from '@base-ui/react/tooltip'
 import { useEffect } from 'react'
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels'
+import { loadLibrary } from '../library/actions.ts'
 import { InspectorPane } from './InspectorPane.tsx'
 import { ReaderPane } from './ReaderPane.tsx'
 import { SidebarPane } from './SidebarPane.tsx'
-import { loadLibrary, useShell, watchTheme } from './store.ts'
+import { useShell, watchTheme } from './store.ts'
 
 export function WorkbenchShell() {
   const left = usePanelRef()

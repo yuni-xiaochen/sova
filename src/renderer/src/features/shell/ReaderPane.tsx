@@ -38,7 +38,7 @@ function Canvas() {
     <div className="reading-info">
       <ReadingMark />
       <h1>{doc.title}</h1>
-      <p className="mt-2 text-secondary">示例文档 · PDF 预览尚未开放</p>
+      <p className="mt-2 text-secondary">本地 PDF 已就绪 · 阅读渲染即将开放</p>
       <div className="progress mx-auto mt-6">
         <div className="flex justify-between text-caption">
           <span>阅读进度</span>

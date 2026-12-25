@@ -1,0 +1,192 @@
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import Database from 'better-sqlite3'
+
+export const SCHEMA_VERSION = 3
+
+interface Migration {
+  version: number
+  name: string
+  sql: string
+}
+
+const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'initial_storage',
+    sql: `
+      CREATE TABLE spaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('course', 'research', 'exam', 'interest', 'career')),
+        semester TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE documents (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'pdf' CHECK (kind IN ('pdf', 'markdown', 'epub', 'slides')),
+        file_path TEXT NOT NULL,
+        content_hash TEXT NOT NULL UNIQUE,
+        page_count INTEGER NOT NULL CHECK (page_count >= 1),
+        last_read_page INTEGER NOT NULL DEFAULT 1
+          CHECK (last_read_page >= 1 AND last_read_page <= page_count),
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_documents_space_id ON documents(space_id);
+
+      CREATE TABLE cards (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        tags_text TEXT NOT NULL DEFAULT '',
+        source_document_id TEXT,
+        source_document_title TEXT,
+        source_page INTEGER,
+        source_quote TEXT,
+        source_highlight_id TEXT,
+        related_card_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_cards_source_document_id ON cards(source_document_id);
+
+      CREATE TABLE highlights (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        page INTEGER NOT NULL CHECK (page >= 1),
+        exact_quote TEXT NOT NULL,
+        prefix TEXT,
+        suffix TEXT,
+        start_offset INTEGER,
+        end_offset INTEGER,
+        color TEXT NOT NULL CHECK (color IN ('yellow', 'indigo', 'green', 'rose')),
+        note TEXT,
+        linked_card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_highlights_document_id ON highlights(document_id);
+
+      CREATE TABLE card_tags (
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        tag TEXT NOT NULL,
+        PRIMARY KEY (card_id, tag)
+      );
+      CREATE INDEX idx_card_tags_tag ON card_tags(tag);
+
+      CREATE TABLE card_relations (
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        related_card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        PRIMARY KEY (card_id, related_card_id)
+      );
+
+      CREATE TABLE provider_secrets (
+        provider_id TEXT PRIMARY KEY,
+        encrypted_key BLOB NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE VIRTUAL TABLE cards_fts USING fts5(
+        title,
+        body,
+        tags_text,
+        content='cards',
+        content_rowid='rowid',
+        tokenize='trigram'
+      );
+
+      CREATE TRIGGER cards_fts_insert AFTER INSERT ON cards BEGIN
+        INSERT INTO cards_fts(rowid, title, body, tags_text)
+        VALUES (new.rowid, new.title, new.body, new.tags_text);
+      END;
+
+      CREATE TRIGGER cards_fts_delete AFTER DELETE ON cards BEGIN
+        INSERT INTO cards_fts(cards_fts, rowid, title, body, tags_text)
+        VALUES ('delete', old.rowid, old.title, old.body, old.tags_text);
+      END;
+
+      CREATE TRIGGER cards_fts_update AFTER UPDATE ON cards BEGIN
+        INSERT INTO cards_fts(cards_fts, rowid, title, body, tags_text)
+        VALUES ('delete', old.rowid, old.title, old.body, old.tags_text);
+        INSERT INTO cards_fts(rowid, title, body, tags_text)
+        VALUES (new.rowid, new.title, new.body, new.tags_text);
+      END;
+    `,
+  },
+  {
+    version: 2,
+    name: 'pending_secret_commits',
+    sql: `
+      CREATE TABLE pending_secret_commits (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        settings_hash TEXT NOT NULL,
+        ops_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 3,
+    name: 'pending_secret_commit_ids',
+    sql: `
+      ALTER TABLE pending_secret_commits ADD COLUMN commit_id TEXT;
+    `,
+  },
+]
+
+function appliedVersions(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `)
+  const version = Number(db.pragma('user_version', { simple: true }))
+  return Number.isInteger(version) ? version : 0
+}
+
+export function runMigrations(db: Database.Database) {
+  const current = appliedVersions(db)
+  if (current > SCHEMA_VERSION) {
+    throw new Error('Unsupported storage schema version')
+  }
+  const record = db.prepare(
+    'INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+  )
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= current) continue
+    const apply = db.transaction(() => {
+      db.exec(migration.sql)
+      record.run(migration.version, migration.name, new Date().toISOString())
+      db.pragma(`user_version = ${migration.version}`)
+    })
+    apply()
+  }
+}
+
+export function openDatabase(dbPath: string): Database.Database {
+  if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
+  const db = new Database(dbPath)
+  try {
+    db.pragma('journal_mode = WAL')
+    db.pragma('foreign_keys = ON')
+    db.pragma('busy_timeout = 5000')
+    runMigrations(db)
+    return db
+  } catch (error) {
+    try {
+      db.close()
+    } catch {
+      // Keep the original open/migration failure.
+    }
+    throw error
+  }
+}

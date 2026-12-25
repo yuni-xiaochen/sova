@@ -7,7 +7,14 @@ import { WorkbenchShell } from './WorkbenchShell.tsx'
 import { useShell } from './store.ts'
 
 const invoke = vi.fn(async (channel: string, request?: UpdateSettingsRequest) => {
-  if (channel === 'spaces.list') return { ok: true, data: [{ id: 'space', name: '数学课' }] }
+  if (channel === 'spaces.list')
+    return {
+      ok: true,
+      data: [
+        { id: 'space', name: '数学课' },
+        { id: 'ml', name: '机器学习' },
+      ],
+    }
   if (channel === 'documents.list')
     return {
       ok: true,
@@ -19,6 +26,14 @@ const invoke = vi.fn(async (channel: string, request?: UpdateSettingsRequest) =>
           kind: 'pdf',
           lastReadPage: 2,
           pageCount: 8,
+        },
+        {
+          id: 'svm',
+          spaceId: 'ml',
+          title: '支持向量机',
+          kind: 'pdf',
+          lastReadPage: 5,
+          pageCount: 36,
         },
       ],
     }
@@ -48,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  window.localStorage.clear()
   useShell.setState(useShell.getInitialState(), true)
   scheme.matches = false
   delete document.documentElement.dataset.theme
@@ -65,9 +81,25 @@ it('renders the three panes, course and document progress from IPC', async () =>
   await renderShell()
   expect(screen.getByRole('complementary', { name: '课程资料' })).toHaveTextContent('数学课')
   expect(screen.getByRole('main')).toHaveTextContent('2 / 8 页')
+  expect(screen.getByRole('main')).toHaveTextContent('本地 PDF 已就绪')
   expect(screen.getByRole('complementary', { name: '伴读面板' })).toHaveTextContent('知识卡片')
   expect(invoke).toHaveBeenCalledWith('spaces.list')
   expect(invoke).toHaveBeenCalledWith('documents.list', {})
+})
+
+it('restores the saved space and document selection on startup', async () => {
+  window.localStorage.setItem(
+    'sova:last-selection',
+    JSON.stringify({ spaceId: 'ml', documentId: 'svm' }),
+  )
+  render(<WorkbenchShell />)
+  await screen.findByRole('heading', { name: '支持向量机' })
+  expect(screen.getByRole('button', { name: '机器学习' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: /^支持向量机/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  expect(screen.getByRole('main')).toHaveTextContent('5 / 36 页')
 })
 
 it('collapses and restores both sides with toolbar and shortcuts', async () => {

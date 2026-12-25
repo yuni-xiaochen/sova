@@ -68,6 +68,7 @@ async function startDesktop(recoverDark = false) {
     vi.unstubAllGlobals()
     vi.doUnmock('electron')
     vi.doUnmock('./main/menu.ts')
+    vi.doUnmock('./main/storage/client.ts')
     read.mockClear()
     rename.mockClear()
     await rm(dir, { recursive: true, force: true })
@@ -76,6 +77,9 @@ async function startDesktop(recoverDark = false) {
   if (recoverDark) {
     await (await openSettings(dir)).update({ theme: 'dark' })
     read.mockClear()
+    // Settings stay unreadable through the initial startup read and the follow-up read triggered
+    // by the watchTheme settings.get() recovery attempt.
+    read.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
     read.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
     menuWrite.release()
     response.release()
@@ -94,15 +98,36 @@ async function startDesktop(recoverDark = false) {
       selectTheme = click
     },
   }))
+  vi.doMock('./main/storage/client.ts', () => ({
+    createStorageClient: () => ({
+      listProviderSecrets: async () => [],
+      hasProviderSecret: async () => false,
+      getProviderSecret: async () => undefined,
+      setProviderSecret: async () => {},
+      deleteProviderSecret: async () => {},
+      stageSecretCommit: async () => {},
+      abortPendingSecretCommit: async () => {},
+      hasPendingSecretCommit: async () => false,
+      finalizePendingSecretCommit: async () => true,
+      reconcilePendingSecrets: async () => false,
+      close: async () => {},
+    }),
+  }))
   vi.doMock('electron', () => ({
     app: Object.assign(new EventEmitter(), {
       requestSingleInstanceLock: () => true,
       whenReady: async () => {},
       getPath: () => dir,
       isPackaged: true,
+      quit: vi.fn(),
     }),
+    safeStorage: {
+      isEncryptionAvailable: () => true,
+      encryptString: (text: string) => Buffer.from(text, 'utf8'),
+      decryptString: (encrypted: Buffer) => Buffer.from(encrypted).toString('utf8'),
+    },
     nativeTheme,
-    dialog: { showErrorBox: vi.fn() },
+    dialog: { showErrorBox: vi.fn(), showOpenDialog: vi.fn() },
     BrowserWindow: class extends EventEmitter {
       webContents = sender
       isDestroyed = () => false
@@ -210,4 +235,11 @@ it('keeps the recovered disk theme and save error when rename fails after EACCES
   await changeTheme('light')
   await consistent('light')
   expect(useShell.getState().themeError).toBe(false)
+})
+
+it('keeps virtual sidebar rows in normal flow and wraps narrow confirm actions', async () => {
+  const css = await readFile('src/renderer/src/styles/globals.css', 'utf8')
+  expect(css).toContain('@container sidebar (max-width: 210px)')
+  expect(css).toMatch(/\.virtual-spacer\s*\{/)
+  expect(css).not.toMatch(/\.virtual-(?:row|confirm)[^{]*\{[^}]*position:\s*absolute/s)
 })

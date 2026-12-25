@@ -7,6 +7,8 @@ import { parseSidebarColors } from './theme-tokens.ts'
 
 const tokens = resolve(import.meta.dirname, 'src/renderer/src/styles/tokens.css')
 const colors = parseSidebarColors(readFileSync(tokens, 'utf8'))
+const mainEntry = resolve(import.meta.dirname, 'src/main/index.ts')
+const workerEntry = resolve(import.meta.dirname, 'src/main/storage/worker.ts')
 
 export default defineConfig({
   main: {
@@ -14,7 +16,13 @@ export default defineConfig({
       __SOVA_BG_SIDEBAR_LIGHT__: JSON.stringify(colors.light),
       __SOVA_BG_SIDEBAR_DARK__: JSON.stringify(colors.dark),
     },
-    build: { rollupOptions: { output: { format: 'es', entryFileNames: 'index.js' } } },
+    build: {
+      rollupOptions: {
+        input: { index: mainEntry, 'storage-worker': workerEntry },
+        external: ['better-sqlite3'],
+        output: { format: 'es', entryFileNames: '[name].js' },
+      },
+    },
   },
   preload: {
     build: { rollupOptions: { output: { format: 'cjs', entryFileNames: 'index.cjs' } } },
