@@ -1,4 +1,5 @@
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { constants, copyFile, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
   AppSettings,
@@ -6,10 +7,8 @@ import type {
   ModelProviderPresetId,
   UpdateSettingsRequest,
 } from '../../shared/ipc.ts'
-import { invalid, RequestError } from './result.ts'
-
-const ids = ['openai-compatible', 'deepseek', 'fake-agent'] as const
-const themes = ['system', 'light', 'dark'] as const
+import { RequestError } from './result.ts'
+import { providerIds, validSettings } from './validation.ts'
 
 function preset(id: ModelProviderPresetId, label: string): ModelProviderConfig {
   return { id, label, baseUrl: '', model: '', hasApiKey: false }
@@ -28,65 +27,99 @@ function defaults(): AppSettings {
   }
 }
 
-// Rebuild from known fields even when reading an existing settings file.
-function merge(current: AppSettings, patch: UpdateSettingsRequest, disk = false): AppSettings {
+function merge(current: AppSettings, patch: UpdateSettingsRequest): AppSettings {
   const next = structuredClone(current)
-  if (patch.theme !== undefined) {
-    if (!themes.includes(patch.theme)) invalid()
-    next.theme = patch.theme
-  }
-  if (patch.activeProvider !== undefined) {
-    if (!ids.includes(patch.activeProvider)) invalid()
-    next.activeProvider = patch.activeProvider
-  }
-  for (const id of ids) {
+  if (patch.theme !== undefined) next.theme = patch.theme
+  if (patch.activeProvider !== undefined) next.activeProvider = patch.activeProvider
+  for (const id of providerIds) {
     const input = patch.providers?.[id]
     if (!input) continue
     const target = next.providers[id]
     for (const field of ['label', 'baseUrl', 'model'] as const) {
       const value = input[field]
-      if (value === undefined) continue
-      if (typeof value !== 'string') invalid()
-      target[field] = value
+      if (value !== undefined) target[field] = value
     }
-    if (disk) {
-      target.hasApiKey = 'hasApiKey' in input && input.hasApiKey === true
-    } else if (input.apiKey === null) {
-      target.hasApiKey = false
-    } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
-      target.hasApiKey = true
-    }
+    // M0.1 has no credential store, including for legacy files with a stale flag.
+    target.hasApiKey = false
   }
   next.updatedAt = new Date().toISOString()
   return next
 }
 
+function hasCode(error: unknown, code: string) {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code
+}
+
+async function backupCorrupt(file: string) {
+  const backup = file + '.corrupt'
+  try {
+    await copyFile(file, backup, constants.COPYFILE_EXCL)
+  } catch (error) {
+    if (!hasCode(error, 'EEXIST')) throw error
+    await copyFile(file, backup + '.' + randomUUID(), constants.COPYFILE_EXCL)
+  }
+  await unlink(file)
+}
+
+async function load(file: string): Promise<AppSettings> {
+  let raw: string
+  try {
+    raw = await readFile(file, 'utf8')
+  } catch (error) {
+    if (hasCode(error, 'ENOENT')) return defaults()
+    throw error
+  }
+  let saved: unknown
+  try {
+    saved = JSON.parse(raw)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+  }
+  if (!validSettings(saved)) {
+    await backupCorrupt(file)
+    return defaults()
+  }
+  const settings = saved as AppSettings
+  return { ...merge(defaults(), settings), updatedAt: settings.updatedAt }
+}
+
 export async function openSettings(userData: string) {
   const file = join(userData, 'settings.json')
-  let current = defaults()
-  try {
-    const saved = JSON.parse(await readFile(file, 'utf8')) as AppSettings
-    current = merge(current, saved, true)
-    if (typeof saved.updatedAt === 'string') current.updatedAt = saved.updatedAt
-  } catch {
-    // First launch or unreadable preferences: keep the system theme.
-  }
+  let readFailed = false
+  let current = await load(file).catch(() => {
+    readFailed = true
+    return defaults()
+  })
 
-  // Serialize read-modify-write so a menu click cannot overwrite an IPC patch.
   let pending = Promise.resolve()
   return {
-    get: () => current,
+    async get() {
+      await pending
+      return current
+    },
     update(patch: UpdateSettingsRequest) {
       const operation = pending.then(async () => {
-        const next = merge(current, patch)
+        if (providerIds.some((id) => typeof patch.providers?.[id]?.apiKey === 'string')) {
+          throw new RequestError({
+            code: 'INTERNAL_ERROR',
+            message: 'API key storage is scheduled for M0.4',
+            details: { milestone: 'M0.4' },
+          })
+        }
         try {
+          // Defaults are safe to display during I/O failure, never to overwrite unread data.
+          if (readFailed) {
+            current = await load(file)
+            readFailed = false
+          }
+          const next = merge(current, patch)
           await writeFile(file + '.tmp', JSON.stringify(next), 'utf8')
           await rename(file + '.tmp', file)
+          current = next
+          return next
         } catch {
           throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot save settings' })
         }
-        current = next
-        return next
       })
       pending = operation.then(
         () => {},

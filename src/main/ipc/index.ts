@@ -1,15 +1,10 @@
 import type { IpcMain, WebContents } from 'electron'
-import {
-  IPC_EVENT_CHANNELS,
-  IPC_INVOKE_CHANNELS,
-  type IpcInvokeChannel,
-  type IpcInvokeRequest,
-  type ThemeMode,
-} from '../../shared/ipc.ts'
+import { IPC_INVOKE_CHANNELS, type IpcInvokeChannel, type ThemeMode } from '../../shared/ipc.ts'
 import { createAgent } from './agent.ts'
 import { createLibrary } from './library.ts'
 import { type Handlers, RequestError, result } from './result.ts'
 import type { Settings } from './settings.ts'
+import { parseRequest } from './validation.ts'
 
 export function registerIpc(
   ipc: Pick<IpcMain, 'handle'>,
@@ -19,10 +14,7 @@ export function registerIpc(
 ) {
   const handlers: Handlers = {
     ...createLibrary(),
-    ...createAgent((payload) => {
-      const target = contents()
-      if (target && !target.isDestroyed()) target.send(IPC_EVENT_CHANNELS.agentStreamEvent, payload)
-    }),
+    ...createAgent(),
     'settings.get': settings.get,
     'settings.update': async (patch) => {
       const updated = await settings.update(patch)
@@ -32,12 +24,16 @@ export function registerIpc(
   }
 
   function register<C extends IpcInvokeChannel>(channel: C) {
-    ipc.handle(channel, (event, request: IpcInvokeRequest<C>) =>
+    ipc.handle(channel, (event, ...args: unknown[]) =>
       result(() => {
-        if (event.sender !== contents() || event.senderFrame !== event.sender.mainFrame) {
+        if (
+          event.sender !== contents() ||
+          event.sender.isDestroyed() ||
+          event.senderFrame !== event.sender.mainFrame
+        ) {
           throw new RequestError({ code: 'PERMISSION_DENIED', message: 'Untrusted sender' })
         }
-        return handlers[channel](request)
+        return handlers[channel](parseRequest(channel, args), event.sender)
       }),
     )
   }

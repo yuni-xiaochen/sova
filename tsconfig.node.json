@@ -12,10 +12,13 @@
     "composite": true,
     "types": ["node"]
   },
+  "files": ["src/preload/index.d.ts"],
   "include": [
     "electron.vite.config.ts",
     "theme-tokens.ts",
     "vitest.config.mts",
+    "src/theme-sync.test.ts",
+    "src/renderer/src/features/shell/store.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
     "src/shared/**/*.ts"

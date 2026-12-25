@@ -89,8 +89,9 @@ export function createLibrary() {
       return add(spaces, { ...stamp(), name: name.trim(), category, semester })
     },
     'spaces.delete': ({ spaceId, cascadeDocuments }) => {
+      find(spaces, spaceId)
       const children = documents.filter((doc) => doc.spaceId === spaceId)
-      if (children.length && !cascadeDocuments) {
+      if (children.length && cascadeDocuments !== true) {
         throw new RequestError({ code: 'CONFLICT', message: 'Space contains documents' })
       }
       for (const doc of children) deleteDocument(doc.id)

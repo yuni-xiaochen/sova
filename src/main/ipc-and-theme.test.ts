@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,12 @@ import { IPC_INVOKE_CHANNELS, type IpcInvokeArgs, type SovaIpcApi } from '../sha
 import { registerIpc } from './ipc/index.ts'
 import { createLibrary } from './ipc/library.ts'
 import { openSettings } from './ipc/settings.ts'
+import { developmentEntry } from './renderer-url.ts'
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, readFile: vi.fn(fs.readFile) }
+})
 
 const bridge = vi.hoisted(() => ({
   contextBridge: { exposeInMainWorld: vi.fn() },
@@ -29,16 +36,41 @@ async function host() {
   directories.push(dir)
   const settings = await openSettings(dir)
   const handle = vi.fn()
-  const send = vi.fn()
-  const sender = { mainFrame: {}, send, isDestroyed: () => false } as unknown as WebContents
-  const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent
-  const applyTheme = vi.fn()
-  registerIpc({ handle }, settings, () => sender, applyTheme)
-  const handlers = new Map(handle.mock.calls.map(([name, fn]) => [name, fn]))
-  function invoke(...[channel, request]: IpcInvokeArgs) {
-    return handlers.get(channel)(event, request)
+  function newWindow() {
+    return Object.assign(new EventEmitter(), {
+      mainFrame: {},
+      send: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+    })
   }
-  return { dir, settings, handlers, invoke, send, applyTheme }
+  const original = newWindow()
+  let active = original
+  function replaceWindow() {
+    active = newWindow()
+    return active
+  }
+  const applyTheme = vi.fn()
+  registerIpc({ handle }, settings, () => active as unknown as WebContents, applyTheme)
+  const handlers = new Map(handle.mock.calls.map(([name, fn]) => [name, fn]))
+  function raw(channel: string, ...args: unknown[]) {
+    const sender = active as unknown as WebContents
+    const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent
+    return handlers.get(channel)(event, ...args)
+  }
+  function invoke(...[channel, ...args]: IpcInvokeArgs) {
+    return raw(channel, ...args)
+  }
+  return {
+    dir,
+    settings,
+    handlers,
+    invoke,
+    raw,
+    send: original.send,
+    original,
+    replaceWindow,
+    applyTheme,
+  }
 }
 
 it('extracts both window backgrounds from the actual tokens and fails on a missing token', async () => {
@@ -97,30 +129,84 @@ it('registers all 20 handlers and returns only normalized errors', async () => {
   })
 })
 
-it('persists only the key flag, merges concurrent updates, clears keys and sanitizes disk reads', async () => {
+it('rejects key writes without persisting a flag or changing any other settings', async () => {
   const { dir, invoke, applyTheme } = await host()
-  const apiKey = randomUUID()
-  const [updated] = await Promise.all([
-    invoke('settings.update', { providers: { deepseek: { apiKey, model: 'demo' } } }),
-    invoke('settings.update', { theme: 'dark' }),
-  ])
-  expect(applyTheme).toHaveBeenCalledWith('dark')
   const file = join(dir, 'settings.json')
-  const disk = await readFile(file, 'utf8')
-  const saved = JSON.parse(disk)
-  expect(saved.theme).toBe('dark')
-  for (const value of [updated.data, (await invoke('settings.get')).data, saved]) {
-    expect(value.providers.deepseek).toMatchObject({ model: 'demo', hasApiKey: true })
-    expect(value.providers.deepseek).not.toHaveProperty('apiKey')
-    expect(JSON.stringify(value)).not.toContain(apiKey)
+  const before = await invoke('settings.get')
+  for (const apiKey of [randomUUID(), '', '  ']) {
+    expect(
+      await invoke('settings.update', {
+        theme: 'dark',
+        providers: { deepseek: { apiKey, model: 'demo' } },
+      }),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'API key storage is scheduled for M0.4',
+        details: { milestone: 'M0.4' },
+      },
+    })
   }
-  expect(disk).not.toContain(apiKey)
-  saved.providers.deepseek.apiKey = apiKey
-  await writeFile(file, JSON.stringify(saved))
-  expect(JSON.stringify((await openSettings(dir)).get())).not.toContain(apiKey)
+  expect(applyTheme).not.toHaveBeenCalled()
+  expect(await invoke('settings.get')).toEqual(before)
+  await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
   const cleared = await invoke('settings.update', { providers: { deepseek: { apiKey: null } } })
   expect(cleared.data.providers.deepseek.hasApiKey).toBe(false)
-  expect((await openSettings(dir)).get().providers.deepseek.hasApiKey).toBe(false)
+  const disk = await readFile(file, 'utf8')
+  expect(disk).not.toContain('"apiKey"')
+  await invoke('settings.update', { providers: { 'openai-compatible': { apiKey: randomUUID() } } })
+  expect(await readFile(file, 'utf8')).toBe(disk)
+  const saved = JSON.parse(disk)
+  saved.providers.deepseek.hasApiKey = true
+  await writeFile(file, JSON.stringify(saved))
+  const restored = await (await openSettings(dir)).get()
+  expect(restored.providers.deepseek.hasApiKey).toBe(false)
+})
+
+it('reads only after all previously queued settings patches', async () => {
+  const { invoke, applyTheme } = await host()
+  const writes = [
+    invoke('settings.update', { providers: { deepseek: { model: 'demo' } } }),
+    invoke('settings.update', { theme: 'dark' }),
+  ]
+  const snapshot = await invoke('settings.get')
+  expect(snapshot.data).toMatchObject({ theme: 'dark', providers: { deepseek: { model: 'demo' } } })
+  expect(applyTheme).toHaveBeenCalledWith('dark')
+  await Promise.all(writes)
+})
+
+it.each(['{broken', 'null', '{"theme":"unknown"}'])(
+  'backs up damaged settings before saving defaults (%s)',
+  async (raw) => {
+    const { dir } = await host()
+    const file = join(dir, 'settings.json')
+    await writeFile(file, raw)
+    const settings = await openSettings(dir)
+    expect((await settings.get()).theme).toBe('system')
+    expect(await readFile(file + '.corrupt', 'utf8')).toBe(raw)
+    await settings.update({ theme: 'light' })
+    expect((await (await openSettings(dir)).get()).theme).toBe('light')
+    expect(await readFile(file + '.corrupt', 'utf8')).toBe(raw)
+  },
+)
+
+it('prevents overwriting unread settings and merges after a successful retry', async () => {
+  const { dir, settings } = await host()
+  const file = join(dir, 'settings.json')
+  await settings.update({ activeProvider: 'deepseek' })
+  const original = await readFile(file, 'utf8')
+  const denied = Object.assign(new Error('denied'), { code: 'EACCES' })
+  vi.mocked(readFile).mockRejectedValueOnce(denied).mockRejectedValueOnce(denied)
+  const reopened = await openSettings(dir)
+  await expect(reopened.update({ theme: 'light' })).rejects.toMatchObject({
+    error: { code: 'STORAGE_ERROR' },
+  })
+  expect(await readFile(file, 'utf8')).toBe(original)
+  expect(await reopened.update({ theme: 'dark' })).toMatchObject({
+    activeProvider: 'deepseek',
+    theme: 'dark',
+  })
 })
 
 it('updates progress, links highlights and cards, and respects cascade deletion', () => {
@@ -165,4 +251,109 @@ it('cancels only the matching session and emits a single terminal CANCELLED even
     sessionId: ids.sessionId,
     event: expect.objectContaining({ type: 'turn.error', turnId: ids.turnId, code: 'CANCELLED' }),
   })
+})
+
+it('rejects invalid arguments on every channel without mutating collections or starting turns', async () => {
+  const { invoke, raw, send, applyTheme } = await host()
+  const doc = { documentId: 'vectors' }
+  const anchor = { ...doc, exactQuote: 'example', page: 1 }
+  const card = (await invoke('cards.create', { title: 'keep', body: 'text' })).data
+  const highlight = (await invoke('highlights.create', { anchor, color: 'green' })).data
+  async function snapshot() {
+    return JSON.stringify(
+      await Promise.all([
+        invoke('spaces.list'),
+        invoke('documents.list', {}),
+        invoke('highlights.listByDocument', doc),
+        invoke('cards.list', {}),
+        invoke('settings.get'),
+      ]),
+    )
+  }
+  const before = await snapshot()
+  const bad: [string, ...unknown[]][] = [
+    ['spaces.list', {}],
+    ['spaces.create', { name: 'new', category: 'bad' }],
+    ['spaces.delete', { spaceId: 'math', cascadeDocuments: 'false' }],
+    ['spaces.delete', { id: 'math', cascadeDocuments: 'false' }],
+    ['documents.list'],
+    ['documents.list', new Date()],
+    ['documents.list', {}, {}],
+    ['documents.importPdf', { spaceId: 'math', tags: ['valid', 123] }],
+    ['documents.updateProgress', { ...doc, lastReadPage: 49 }],
+    ['documents.updateProgress', { ...doc, lastReadPage: 1.5 }],
+    ['documents.delete', { documentId: null }],
+    ['highlights.listByDocument', []],
+    ['highlights.create', { anchor: { ...doc, page: 1 }, color: 'green' }],
+    ['highlights.create', { anchor, color: 'blue' }],
+    ['highlights.create', { anchor: { ...anchor, startOffset: 2, endOffset: 1 }, color: 'green' }],
+    ['highlights.update', { highlightId: highlight.id, note: 'change', color: 'blue' }],
+    ['highlights.delete', { highlightId: 5 }],
+    ['cards.list', { tag: 42 }],
+    ['cards.search', { query: 'keep', limit: -1 }],
+    ['cards.create', { title: 'bad', body: 'text', relatedCardIds: 1 }],
+    ['cards.create', { title: 'bad', body: 'text', relatedCardIds: ['id', 1] }],
+    ['cards.update', { cardId: card.id, title: 'change', source: { ...doc, page: 0 } }],
+    ['cards.delete', { cardId: card.id, extra: true }],
+    ['agent.startTurn', { sessionId: 's', turnId: 't', prompt: 'test' }],
+    ['agent.startTurn', { sessionId: 's', turnId: 't', prompt: 'test', role: 'invalid' }],
+    ['agent.cancelTurn', {}],
+    ['settings.get', null],
+    ['settings.get', undefined, 'extra'],
+    ['settings.update', { theme: 'unknown' }],
+    ['settings.update', { activeProvider: 'unknown' }],
+    ['settings.update', { providers: { unknown: {} } }],
+    ['settings.update', { theme: 'light', providers: { deepseek: { apiKey: 1 } } }],
+  ]
+  expect(new Set(bad.map(([channel]) => channel)).size).toBe(20)
+  for (const [channel, ...args] of bad) {
+    expect(await raw(channel, ...args), channel).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT' },
+    })
+  }
+  for (const cascadeDocuments of [undefined, false]) {
+    expect(await invoke('spaces.delete', { spaceId: 'math', cascadeDocuments })).toMatchObject({
+      error: { code: 'CONFLICT' },
+    })
+  }
+  expect(await snapshot()).toBe(before)
+  expect(send).not.toHaveBeenCalled()
+  expect(applyTheme).not.toHaveBeenCalled()
+  expect(await invoke('cards.delete', { cardId: card.id })).toMatchObject({ ok: true })
+})
+
+it('clears all timers when the sender is destroyed and isolates replacement windows', async () => {
+  const { original, replaceWindow, invoke } = await host()
+  vi.useFakeTimers()
+  const turn = { sessionId: 's', turnId: 'a', role: 'tutor', prompt: 'test' } as const
+  await invoke('agent.startTurn', turn)
+  await invoke('agent.startTurn', { ...turn, turnId: 'b' })
+  expect(vi.getTimerCount()).toBe(2)
+  const replacement = replaceWindow()
+  vi.advanceTimersByTime(350)
+  expect(replacement.send).not.toHaveBeenCalled()
+  original.isDestroyed.mockReturnValue(true)
+  original.emit('destroyed')
+  expect(vi.getTimerCount()).toBe(0)
+  vi.runAllTimers()
+  expect(replacement.send).not.toHaveBeenCalled()
+  expect(await invoke('agent.startTurn', turn)).toMatchObject({ ok: true })
+  vi.runAllTimers()
+  expect(replacement.send).toHaveBeenCalledTimes(6)
+})
+
+it('accepts only local HTTP development origins', () => {
+  for (const origin of ['http://localhost:5173', 'https://127.0.0.1', 'http://[::1]']) {
+    expect(developmentEntry(origin).origin).toBe(origin)
+  }
+  for (const input of [
+    'bad',
+    'file:///index.html',
+    'https://localhost.test',
+    'http://localhost@other.test',
+    'ftp://localhost',
+  ]) {
+    expect(() => developmentEntry(input)).toThrow()
+  }
 })

@@ -1,3 +1,4 @@
+import type { WebContents } from 'electron'
 import type {
   IpcError,
   IpcInvokeChannel,
@@ -9,6 +10,7 @@ import type {
 export type Handlers = {
   [C in IpcInvokeChannel]: (
     request: IpcInvokeRequest<C>,
+    sender: WebContents,
   ) => IpcInvokeResponse<C> | Promise<IpcInvokeResponse<C>>
 }
 

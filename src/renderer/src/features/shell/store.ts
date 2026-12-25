@@ -66,15 +66,21 @@ function applyTheme(theme: ThemeMode) {
   useShell.setState({ theme, resolvedTheme, themeError: false })
 }
 
-let themeRequest = 0
-export async function changeTheme(theme?: ThemeMode) {
-  const request = ++themeRequest
-  const response = theme
-    ? await window.sova.invoke('settings.update', { theme })
-    : await window.sova.invoke('settings.get')
-  if (request !== themeRequest) return
-  if (response.ok) applyTheme(response.data.theme)
-  else useShell.setState({ themeError: true })
+// A menu invalidation during a write must read after that write has settled.
+let pendingTheme = Promise.resolve()
+export function changeTheme(theme?: ThemeMode) {
+  pendingTheme = pendingTheme
+    .then(async () => {
+      const response = theme
+        ? await window.sova.invoke('settings.update', { theme })
+        : await window.sova.invoke('settings.get')
+      if (response.ok) applyTheme(response.data.theme)
+      else useShell.setState({ themeError: true })
+    })
+    .catch(() => {
+      useShell.setState({ themeError: true })
+    })
+  return pendingTheme
 }
 
 export function watchTheme() {

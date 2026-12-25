@@ -5,6 +5,7 @@ import type { ThemeMode } from '../shared/ipc.ts'
 import { registerIpc } from './ipc/index.ts'
 import { openSettings } from './ipc/settings.ts'
 import { installMenu } from './menu.ts'
+import { developmentEntry } from './renderer-url.ts'
 
 let win: BrowserWindow | undefined
 
@@ -13,7 +14,7 @@ function backgroundColor() {
 }
 
 function refreshBackground() {
-  win?.setBackgroundColor(backgroundColor())
+  if (win && !win.isDestroyed()) win.setBackgroundColor(backgroundColor())
 }
 
 function applyTheme(theme: ThemeMode) {
@@ -22,6 +23,17 @@ function applyTheme(theme: ThemeMode) {
 }
 
 function openWindow() {
+  const devUrl = import.meta.env.DEV && !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+  let entry: URL
+  try {
+    entry = devUrl
+      ? developmentEntry(devUrl)
+      : pathToFileURL(join(import.meta.dirname, '../renderer/index.html'))
+  } catch {
+    dialog.showErrorBox('sova', '开发服务器地址无效')
+    app.quit()
+    return
+  }
   const initial = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
   const window = new BrowserWindow({
     width: 1360,
@@ -41,10 +53,6 @@ function openWindow() {
     },
   })
   win = window
-  const devUrl = import.meta.env.DEV && !app.isPackaged && process.env.ELECTRON_RENDERER_URL
-  const entry = devUrl
-    ? new URL(devUrl)
-    : pathToFileURL(join(import.meta.dirname, '../renderer/index.html'))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => {
     if (url !== entry.href) event.preventDefault()
@@ -61,14 +69,14 @@ function openWindow() {
 
 async function start() {
   const settings = await openSettings(app.getPath('userData'))
-  applyTheme(settings.get().theme)
+  applyTheme((await settings.get()).theme)
   nativeTheme.on('updated', refreshBackground)
   registerIpc(ipcMain, settings, () => win?.webContents, applyTheme)
   installMenu(async (theme) => {
     try {
       await settings.update({ theme })
       applyTheme(theme)
-      win?.webContents.send('sova:menu-theme')
+      if (win && !win.isDestroyed()) win.webContents.send('sova:menu-theme')
     } catch {
       dialog.showErrorBox('sova', '无法保存主题设置')
     }
