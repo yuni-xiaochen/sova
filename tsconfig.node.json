@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "composite": true,
+    "types": ["node"]
+  },
+  "files": ["src/preload/index.d.ts"],
+  "include": [
+    "electron.vite.config.ts",
+    "theme-tokens.ts",
+    "vitest.config.mts",
+    "src/theme-sync.test.ts",
+    "src/renderer/src/features/shell/store.ts",
+    "src/main/**/*.ts",
+    "src/preload/**/*.ts",
+    "src/shared/**/*.ts"
+  ]
+}

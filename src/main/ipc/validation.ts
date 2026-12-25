@@ -1,0 +1,166 @@
+import type { IpcInvokeChannel, IpcInvokeRequest } from '../../shared/ipc.ts'
+import { invalid } from './result.ts'
+
+type Check = (value: unknown) => boolean
+const text = (value: unknown) => typeof value === 'string'
+const nonempty: Check = (value) => text(value) && value.trim().length > 0
+const natural = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const positive: Check = (value) => natural(value) && value !== 0
+const optional =
+  (check: Check): Check =>
+  (value) =>
+    value === undefined || check(value)
+const nullable =
+  (check: Check): Check =>
+  (value) =>
+    value === null || check(value)
+const oneOf =
+  (...values: string[]): Check =>
+  (value) =>
+    text(value) && values.includes(value)
+const strings: Check = (value) => {
+  if (!Array.isArray(value) || Object.keys(value).length !== value.length) return false
+  for (const item of value) if (!nonempty(item)) return false
+  return true
+}
+
+function plain(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object') return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function shape(fields: Record<string, Check>): Check {
+  return (value) =>
+    plain(value) &&
+    Object.keys(value).every((key) => Object.hasOwn(fields, key)) &&
+    Object.entries(fields).every(([key, check]) =>
+      check(Object.hasOwn(value, key) ? value[key] : undefined),
+    )
+}
+
+const anchorFields = shape({
+  documentId: nonempty,
+  page: positive,
+  exactQuote: nonempty,
+  prefix: optional(text),
+  suffix: optional(text),
+  startOffset: optional(natural),
+  endOffset: optional(natural),
+})
+const anchor: Check = (value) => {
+  if (!plain(value) || !anchorFields(value)) return false
+  const { startOffset, endOffset } = value
+  return (
+    typeof startOffset !== 'number' || typeof endOffset !== 'number' || startOffset <= endOffset
+  )
+}
+const color = oneOf('yellow', 'indigo', 'green', 'rose')
+const source = shape({
+  documentId: nonempty,
+  documentTitle: nonempty,
+  page: positive,
+  quote: optional(text),
+  highlightId: optional(nonempty),
+})
+const filters = { documentId: optional(nonempty), tag: optional(nonempty) }
+const links = { tags: optional(strings), relatedCardIds: optional(strings) }
+const turn = { sessionId: nonempty, turnId: nonempty }
+
+const theme = oneOf('system', 'light', 'dark')
+export const providerIds = ['openai-compatible', 'deepseek', 'fake-agent'] as const
+const provider = oneOf(...providerIds)
+const labels = { label: text, baseUrl: text, model: text }
+const patch = optional(
+  shape({
+    label: optional(text),
+    baseUrl: optional(text),
+    model: optional(text),
+    apiKey: optional(nullable(text)),
+  }),
+)
+export const validSettings = shape({
+  theme,
+  activeProvider: provider,
+  providers: shape(
+    Object.fromEntries(
+      providerIds.map((id) => [
+        id,
+        shape({ id: oneOf(id), ...labels, hasApiKey: (value) => typeof value === 'boolean' }),
+      ]),
+    ),
+  ),
+  updatedAt: (value) => text(value) && Number.isFinite(Date.parse(value)),
+})
+
+const noRequest: Check = (value) => value === undefined
+const checks = {
+  'spaces.list': noRequest,
+  'spaces.create': shape({
+    name: nonempty,
+    category: oneOf('course', 'research', 'exam', 'interest', 'career'),
+    semester: optional(text),
+  }),
+  'spaces.delete': shape({
+    spaceId: nonempty,
+    cascadeDocuments: optional((v) => typeof v === 'boolean'),
+  }),
+  'documents.list': shape({ spaceId: optional(nonempty) }),
+  'documents.importPdf': shape({
+    spaceId: nonempty,
+    filePath: optional(nonempty),
+    title: optional(nonempty),
+    tags: optional(strings),
+  }),
+  'documents.updateProgress': shape({ documentId: nonempty, lastReadPage: positive }),
+  'documents.delete': shape({ documentId: nonempty }),
+  'highlights.listByDocument': shape({ documentId: nonempty }),
+  'highlights.create': shape({
+    anchor,
+    color,
+    note: optional(text),
+    linkedCardId: optional(nonempty),
+  }),
+  'highlights.update': shape({
+    highlightId: nonempty,
+    color: optional(color),
+    note: optional(nullable(text)),
+    linkedCardId: optional(nullable(nonempty)),
+  }),
+  'highlights.delete': shape({ highlightId: nonempty }),
+  'cards.list': shape(filters),
+  'cards.search': shape({ ...filters, query: text, limit: optional(positive) }),
+  'cards.create': shape({ title: nonempty, body: text, ...links, source: optional(source) }),
+  'cards.update': shape({
+    cardId: nonempty,
+    title: optional(nonempty),
+    body: optional(text),
+    ...links,
+    source: optional(nullable(source)),
+  }),
+  'cards.delete': shape({ cardId: nonempty }),
+  'agent.startTurn': shape({
+    ...turn,
+    role: oneOf('tutor', 'researcher', 'curator'),
+    prompt: nonempty,
+    action: optional(oneOf('explain', 'derive-formula', 'example', 'save-card', 'add-vocab')),
+    selection: optional(anchor),
+    surroundingContext: optional(text),
+  }),
+  'agent.cancelTurn': shape(turn),
+  'settings.get': noRequest,
+  'settings.update': shape({
+    theme: optional(theme),
+    activeProvider: optional(provider),
+    providers: optional(shape(Object.fromEntries(providerIds.map((id) => [id, patch])))),
+  }),
+} satisfies Record<IpcInvokeChannel, Check>
+
+export function parseRequest<C extends IpcInvokeChannel>(
+  channel: C,
+  args: unknown[],
+): IpcInvokeRequest<C> {
+  if (args.length > 1 || !checks[channel](args[0])) invalid()
+  return args[0] as IpcInvokeRequest<C>
+}
