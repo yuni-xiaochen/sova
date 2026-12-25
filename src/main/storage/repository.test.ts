@@ -456,4 +456,62 @@ describe('PDF import consistency and streaming boundaries', () => {
     expect(repository.listCards({})[0]!.source).toBeUndefined()
     expect(repository.listSpaces()).toEqual([])
   })
+
+  it('ignores dictionary-like text in comments/strings and nested /Count probes', async () => {
+    const dir = await workspace()
+    const bodies = [
+      '<< /Type /Pages /Note (>>) /Count 7 >>',
+      '<< /Type /Pages /Note (\\)\\>>) /Count 7 >>',
+      '<< /Type /Pages /Note ((>>)) /Count 7 >>',
+      '<< /Type /Pages % >>\n /Count 7 >>',
+      '<< /Type /Pages % >>\r /Count 7 >>',
+      '<< /Type /Pages /Private << /Count 1 >> /Count 7 >>',
+    ]
+    for (const [index, body] of bodies.entries()) {
+      const text = `%PDF-1.4\n${body}\n%%EOF\n`
+      const file = join(dir, `lex-${index}.pdf`)
+      await writeFile(file, Buffer.from(text, 'latin1'))
+      expect((await inspectPdf(file)).pageCount, `case ${index}`).toBe(7)
+      const scanner = new PdfPageScanner()
+      for (const char of text) scanner.feed(char)
+      scanner.end()
+      expect(scanner.pageTreeCount, `byte-by-byte case ${index}`).toBe(7)
+    }
+
+    const boundary = 64 * 1024
+    const prefix = '%PDF-1.4\n<< /Type /Pages '
+    const note = '/Note ('
+    const spaces = ' '.repeat(boundary - prefix.length - note.length - 2)
+    const cross =
+      prefix +
+      spaces +
+      note +
+      '>>' +
+      ') /Private << /Count 1 >> /Count 7 >>\n%%EOF\n'
+    const crossFile = join(dir, 'cross-lex.pdf')
+    await writeFile(crossFile, Buffer.from(cross, 'latin1'))
+    expect((await inspectPdf(crossFile)).pageCount).toBe(7)
+    const crossScanner = new PdfPageScanner()
+    for (const char of cross) crossScanner.feed(char)
+    crossScanner.end()
+    expect(crossScanner.pageTreeCount).toBe(7)
+  })
+
+  it('charges failed /Count candidates such as /Counter against the non-whitespace budget', async () => {
+    const dir = await workspace()
+    for (const [total, expected] of [
+      [4096, 7],
+      [4097, 1],
+    ] as const) {
+      const filler = 'A'.repeat(total - '/Counter'.length)
+      const text = `%PDF-1.4\n<< /Type /Pages ${filler}/Counter /Count 7 >>\n%%EOF\n`
+      const file = join(dir, `counter-${total}.pdf`)
+      await writeFile(file, Buffer.from(text, 'latin1'))
+      expect((await inspectPdf(file)).pageCount, `total ${total}`).toBe(expected)
+      const scanner = new PdfPageScanner()
+      for (const char of text) scanner.feed(char)
+      scanner.end()
+      expect(scanner.pageTreeCount, `scanner ${total}`).toBe(expected === 7 ? 7 : 0)
+    }
+  })
 })

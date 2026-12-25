@@ -285,18 +285,16 @@ export async function openSettings(
   }
 
   let draining = false
-  let drainPromise: Promise<void> | undefined
 
   function drain() {
     draining = true
-    drainPromise ??= (async () => {
+    return (async () => {
       let observed: Promise<void>
       do {
         observed = tail
         await observed
       } while (observed !== tail)
     })()
-    return drainPromise
   }
 
   return {

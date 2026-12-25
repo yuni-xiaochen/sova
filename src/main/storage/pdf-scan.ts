@@ -33,13 +33,19 @@ function isDigit(code: number) {
 type MainState = 'search' | 'afterType' | 'name'
 type ProbePhase = 'search' | 'countWs' | 'afterWs' | 'digits'
 
+type LexState = 'normal' | 'comment' | 'string'
+
 interface CountProbe {
   phase: ProbePhase
   remaining: number
   matched: number
   value: number
+  keywordPending: number
   depth: number
   pendingAngle: 0 | 1 | 2
+  lex: LexState
+  parenDepth: number
+  escaped: boolean
 }
 
 /**
@@ -147,8 +153,12 @@ export class PdfPageScanner {
       remaining: PROBE_INTERVAL_BUDGET,
       matched: 0,
       value: 0,
+      keywordPending: 0,
       depth: 1,
       pendingAngle: 0,
+      lex: 'normal',
+      parenDepth: 0,
+      escaped: false,
     })
   }
 
@@ -189,22 +199,58 @@ export class PdfPageScanner {
     return true
   }
 
-  private resetProbeSearch(probe: CountProbe, code: number) {
+  private failCandidate(probe: CountProbe, code: number) {
+    const pending = probe.keywordPending
+    probe.keywordPending = 0
     probe.phase = 'search'
+    probe.value = 0
     if (code === 47) {
       probe.matched = 1
-      return true
+      return pending > 0 ? this.chargeProbe(probe, pending) : true
     }
     probe.matched = 0
-    if (isWhitespace(code)) return true
-    return this.chargeProbe(probe, 1)
+    return this.chargeProbe(probe, pending + 1)
   }
 
-  private feedProbe(probe: CountProbe, code: number) {
-    if (!this.trackDictionaryDepth(probe, code)) return false
+  private enterLex(probe: CountProbe, startsComment: boolean, startsString: boolean) {
+    if (startsComment) {
+      probe.lex = 'comment'
+      probe.parenDepth = 0
+      probe.escaped = false
+    } else if (startsString) {
+      probe.lex = 'string'
+      probe.parenDepth = 1
+      probe.escaped = false
+    }
+  }
+
+  private feedString(probe: CountProbe, code: number) {
+    if (probe.escaped) {
+      probe.escaped = false
+      return isWhitespace(code) ? true : this.chargeProbe(probe, 1)
+    }
+    if (code === 92) {
+      probe.escaped = true
+      return this.chargeProbe(probe, 1)
+    }
+    if (code === 40) {
+      probe.parenDepth++
+      return this.chargeProbe(probe, 1)
+    }
+    if (code === 41) {
+      probe.parenDepth--
+      if (probe.parenDepth <= 0) {
+        probe.parenDepth = 0
+        probe.lex = 'normal'
+      }
+      return this.chargeProbe(probe, 1)
+    }
+    return isWhitespace(code) ? true : this.chargeProbe(probe, 1)
+  }
+
+  private processToken(probe: CountProbe, code: number) {
     if (probe.phase === 'search') {
       if (isWhitespace(code)) {
-        // Whitespace never consumes interval budget.
         if (probe.matched > 0) {
           const charged = probe.matched
           probe.matched = 0
@@ -215,21 +261,18 @@ export class PdfPageScanner {
       if (code === COUNT_CODES[probe.matched]) {
         probe.matched++
         if (probe.matched === COUNT_CODES.length) {
-          probe.phase = 'countWs'
           probe.matched = 0
+          probe.keywordPending = COUNT_CODES.length
           probe.value = 0
+          probe.phase = 'countWs'
         }
         // Matching /Count itself never consumes interval budget.
         return true
       }
       if (probe.matched > 0) {
-        const charged = probe.matched
-        if (code === 47) {
-          probe.matched = 1
-          return this.chargeProbe(probe, charged)
-        }
-        probe.matched = 0
-        return this.chargeProbe(probe, charged + 1)
+        const charged = probe.matched + (code === 47 ? 0 : 1)
+        probe.matched = code === 47 ? 1 : 0
+        return this.chargeProbe(probe, charged)
       }
       if (code === 47) {
         probe.matched = 1
@@ -242,16 +285,17 @@ export class PdfPageScanner {
         probe.phase = 'afterWs'
         return true
       }
-      return this.resetProbeSearch(probe, code)
+      return this.failCandidate(probe, code)
     }
     if (probe.phase === 'afterWs') {
       if (isWhitespace(code)) return true
       if (isDigit(code)) {
         probe.phase = 'digits'
         probe.value = code - 48
+        probe.keywordPending = 0
         return true
       }
-      return this.resetProbeSearch(probe, code)
+      return this.failCandidate(probe, code)
     }
     if (isDigit(code)) {
       if (probe.value <= MAX_COUNT) probe.value = probe.value * 10 + (code - 48)
@@ -259,6 +303,37 @@ export class PdfPageScanner {
     }
     this.recordCount(probe.value)
     return false
+  }
+
+  private feedProbe(probe: CountProbe, code: number) {
+    if (probe.lex === 'comment') {
+      if (code !== 10 && code !== 13) {
+        return isWhitespace(code) ? true : this.chargeProbe(probe, 1)
+      }
+      probe.lex = 'normal'
+    } else if (probe.lex === 'string') {
+      return this.feedString(probe, code)
+    }
+    if (!this.trackDictionaryDepth(probe, code)) return false
+    const startsComment = code === 37
+    const startsString = code === 40
+    if (probe.depth > 1) {
+      // Nested dictionaries never match /Count; only their angle brackets update depth.
+      let charged = 0
+      if (probe.phase !== 'search' || probe.matched > 0) {
+        charged += probe.keywordPending + probe.matched
+        probe.keywordPending = 0
+        probe.phase = 'search'
+        probe.matched = 0
+      }
+      if (!isWhitespace(code)) charged += 1
+      const alive = charged === 0 ? true : this.chargeProbe(probe, charged)
+      if (alive) this.enterLex(probe, startsComment, startsString)
+      return alive
+    }
+    const alive = this.processToken(probe, code)
+    if (alive) this.enterLex(probe, startsComment, startsString)
+    return alive
   }
 
   private recordCount(value: number) {

@@ -443,4 +443,46 @@ describe('atomic settings and secret commit staging', () => {
     expect(snapshot.providers.deepseek.model).toBe('disk-model')
     expect(settings.getTheme()).toBe('dark')
   })
+
+  it('waits on a second drain for delayed reads queued after the first drain', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    const started = deferred()
+    const gate = deferred()
+    let arm = false
+    const wrapped: ProviderSecretStore = {
+      ...realStore,
+      list: async () => {
+        if (arm) {
+          arm = false
+          started.resolve()
+          await gate.promise
+        }
+        return realStore.list()
+      },
+    }
+    const settings = await openSettings(dir, undefined, { cipher, secrets: wrapped })
+    await settings.drain()
+    arm = true
+    let getDone = false
+    const getPromise = settings.get().then((result) => {
+      getDone = true
+      return result
+    })
+    await started.promise
+    let secondDrainDone = false
+    const secondDrain = settings.drain().then(() => {
+      secondDrainDone = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(getDone).toBe(false)
+    expect(secondDrainDone).toBe(false)
+    gate.resolve()
+    await getPromise
+    await secondDrain
+    expect(getDone).toBe(true)
+    expect(secondDrainDone).toBe(true)
+  })
 })
