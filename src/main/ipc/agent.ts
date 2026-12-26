@@ -1,4 +1,6 @@
 import type { WebContents } from 'electron'
+import type { AgentHostLike } from '../../agent-host/index.ts'
+import type { AgentStreamEvent, AgentTurnRequest } from '../../shared/agent.ts'
 import type { DocumentAnchor } from '../../shared/document.ts'
 import { IPC_EVENT_CHANNELS, type AgentStreamPushEvent } from '../../shared/ipc.ts'
 import { type Handlers, invalid, RequestError } from './result.ts'
@@ -7,12 +9,19 @@ function push(sender: WebContents, payload: AgentStreamPushEvent) {
   if (!sender.isDestroyed()) sender.send(IPC_EVENT_CHANNELS.agentStreamEvent, payload)
 }
 
+function isTerminal(event: AgentStreamEvent) {
+  return event.type === 'turn.completed' || event.type === 'turn.error'
+}
+
 interface TurnRecord {
   state: 'validating' | 'streaming'
   cancelled: boolean
   terminalSent: boolean
-  timer?: ReturnType<typeof setInterval>
+  startedSent: boolean
   documentId?: string
+  controller?: AbortController
+  iterator?: AsyncIterator<AgentStreamEvent>
+  releaseFirst?: () => void
 }
 
 interface SessionTurns {
@@ -21,7 +30,13 @@ interface SessionTurns {
   onDestroyed: () => void
 }
 
-export function createAgent(requirePage: (selection: DocumentAnchor) => void | Promise<void>) {
+export type AgentHostPort = Pick<AgentHostLike, 'streamTurn'> &
+  Partial<Pick<AgentHostLike, 'clearDocumentSessions'>>
+
+export function createAgent(
+  requirePage: (selection: DocumentAnchor) => void | Promise<void>,
+  host: AgentHostPort,
+) {
   const sessions = new Set<SessionTurns>()
   const bySender = new WeakMap<WebContents, SessionTurns>()
 
@@ -32,6 +47,18 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void | P
     session.sender.removeListener('destroyed', session.onDestroyed)
   }
 
+  function stopRecord(record: TurnRecord) {
+    record.releaseFirst?.()
+    if (record.controller) record.controller.abort()
+    const iterator = record.iterator
+    record.iterator = undefined
+    if (iterator?.return) {
+      void Promise.resolve()
+        .then(() => iterator.return!())
+        .catch(() => {})
+    }
+  }
+
   function sessionFor(sender: WebContents) {
     const existing = bySender.get(sender)
     if (existing) return existing
@@ -39,12 +66,18 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void | P
       sender,
       turns: new Map(),
       onDestroyed: () => {
+        const documentIds = new Set<string>()
         for (const record of session.turns.values()) {
-          if (record.timer) clearInterval(record.timer)
+          record.cancelled = true
+          record.terminalSent = true
+          if (record.documentId) documentIds.add(record.documentId)
+          stopRecord(record)
         }
         session.turns.clear()
         sessions.delete(session)
         bySender.delete(sender)
+        session.sender.removeListener('destroyed', session.onDestroyed)
+        if (documentIds.size > 0) host.clearDocumentSessions?.([...documentIds])
       },
     }
     sessions.add(session)
@@ -57,7 +90,7 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void | P
     if (record.terminalSent) return false
     record.cancelled = true
     record.terminalSent = true
-    if (record.timer) clearInterval(record.timer)
+    stopRecord(record)
     if (session.turns.get(key) === record) session.turns.delete(key)
     push(session.sender, {
       sessionId: JSON.parse(key)[0] as string,
@@ -77,16 +110,38 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void | P
         }
       }
     }
+    if (ids.size > 0) host.clearDocumentSessions?.([...ids])
   }
 
-  const chunks = [
-    '先读一遍本页，',
-    '找出一个关键概念。',
-    '试着用自己的话解释它，',
-    '再举一个具体的例子。',
-  ]
+  function isActive(
+    session: SessionTurns,
+    key: string,
+    record: TurnRecord,
+    sender: WebContents,
+  ) {
+    return (
+      !record.cancelled &&
+      !record.terminalSent &&
+      session.turns.get(key) === record &&
+      !sender.isDestroyed()
+    )
+  }
+
+  function emitTerminal(
+    session: SessionTurns,
+    key: string,
+    record: TurnRecord,
+    event: AgentStreamEvent,
+  ) {
+    record.terminalSent = true
+    if (session.turns.get(key) === record) session.turns.delete(key)
+    push(session.sender, { sessionId: JSON.parse(key)[0] as string, event })
+    releaseIfEmpty(session)
+  }
+
   const handlers = {
-    'agent.startTurn': async ({ sessionId, turnId, role, prompt, selection }, sender) => {
+    'agent.startTurn': async (request: AgentTurnRequest, sender) => {
+      const { sessionId, turnId, prompt, selection, documentId } = request
       if (!sessionId || !turnId || !prompt?.trim()) invalid()
       const session = sessionFor(sender)
       const key = JSON.stringify([sessionId, turnId])
@@ -98,7 +153,8 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void | P
         state: 'validating',
         cancelled: false,
         terminalSent: false,
-        documentId: selection?.documentId ?? sessionId,
+        startedSent: false,
+        documentId: documentId ?? selection?.documentId ?? sessionId,
       }
       session.turns.set(key, record)
       try {
@@ -123,39 +179,94 @@ export function createAgent(requirePage: (selection: DocumentAnchor) => void | P
         return { sessionId, turnId }
       }
       record.state = 'streaming'
-      push(sender, {
-        sessionId,
-        event: { type: 'turn.started', turnId, role, startedAt: new Date().toISOString() },
+      const controller = new AbortController()
+      record.controller = controller
+      let iterator: AsyncIterator<AgentStreamEvent>
+      try {
+        iterator = host.streamTurn(request, controller.signal)[Symbol.asyncIterator]()
+      } catch {
+        record.terminalSent = true
+        session.turns.delete(key)
+        releaseIfEmpty(session)
+        push(sender, {
+          sessionId,
+          event: {
+            type: 'turn.error',
+            turnId,
+            code: 'PROVIDER_ERROR',
+            message: '模型服务请求失败，请稍后重试。',
+          },
+        })
+        return { sessionId, turnId }
+      }
+      record.iterator = iterator
+      let firstSettled = false
+      let resolveFirst!: () => void
+      const firstEvent = new Promise<void>((resolve) => {
+        resolveFirst = resolve
       })
-      let index = 0
-      const timer = setInterval(() => {
-        if (
-          record.cancelled ||
-          record.terminalSent ||
-          session.turns.get(key) !== record ||
-          sender.isDestroyed()
-        ) {
-          clearInterval(timer)
-          if (session.turns.get(key) === record) {
-            session.turns.delete(key)
-            releaseIfEmpty(session)
+      record.releaseFirst = () => {
+        if (firstSettled) return
+        firstSettled = true
+        resolveFirst()
+      }
+
+      void (async () => {
+        try {
+          while (true) {
+            const { value: event, done } = await iterator.next()
+            if (done) break
+            if (!isActive(session, key, record, sender)) {
+              record.releaseFirst?.()
+              return
+            }
+            if (!event || event.turnId !== turnId) continue
+            if (event.type === 'turn.started') {
+              if (record.startedSent) {
+                record.releaseFirst?.()
+                continue
+              }
+              record.startedSent = true
+            }
+            if (isTerminal(event)) {
+              record.releaseFirst?.()
+              emitTerminal(session, key, record, event)
+              return
+            }
+            push(sender, { sessionId, event })
+            record.releaseFirst?.()
           }
-          return
+          record.releaseFirst?.()
+          if (isActive(session, key, record, sender) && !record.terminalSent) {
+            emitTerminal(session, key, record, {
+              type: 'turn.error',
+              turnId,
+              code: 'PROVIDER_ERROR',
+              message: '模型服务未返回结果，请稍后重试。',
+            })
+          }
+        } catch {
+          record.releaseFirst?.()
+          if (isActive(session, key, record, sender) && !record.terminalSent) {
+            emitTerminal(session, key, record, {
+              type: 'turn.error',
+              turnId,
+              code: 'PROVIDER_ERROR',
+              message: '模型服务请求失败，请稍后重试。',
+            })
+          }
+        } finally {
+          record.releaseFirst?.()
+          if (record.iterator === iterator) record.iterator = undefined
+          if (iterator.return) {
+            void Promise.resolve()
+              .then(() => iterator.return!())
+              .catch(() => {})
+          }
         }
-        if (index < chunks.length) {
-          push(sender, { sessionId, event: { type: 'delta.text', turnId, text: chunks[index++] } })
-        } else {
-          clearInterval(timer)
-          session.turns.delete(key)
-          record.terminalSent = true
-          releaseIfEmpty(session)
-          push(sender, {
-            sessionId,
-            event: { type: 'turn.completed', turnId, completedAt: new Date().toISOString() },
-          })
-        }
-      }, 350)
-      record.timer = timer
+      })()
+
+      await firstEvent
       return { sessionId, turnId }
     },
     'agent.cancelTurn': ({ sessionId, turnId }, sender) => {

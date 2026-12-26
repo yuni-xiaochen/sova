@@ -10,6 +10,7 @@ const tokens = resolve(import.meta.dirname, 'src/renderer/src/styles/tokens.css'
 const colors = parseSidebarColors(readFileSync(tokens, 'utf8'))
 const mainEntry = resolve(import.meta.dirname, 'src/main/index.ts')
 const workerEntry = resolve(import.meta.dirname, 'src/main/storage/worker.ts')
+const pdfTextWorkerEntry = resolve(import.meta.dirname, 'src/agent-host/pdf-text-worker.ts')
 
 export default defineConfig({
   main: {
@@ -44,8 +45,18 @@ export default defineConfig({
     },
     build: {
       rollupOptions: {
-        input: { index: mainEntry, 'storage-worker': workerEntry },
-        external: ['better-sqlite3'],
+        input: {
+          index: mainEntry,
+          'storage-worker': workerEntry,
+          'pdf-text-worker': pdfTextWorkerEntry,
+        },
+        external: [
+          'better-sqlite3',
+          '@mariozechner/pi-ai',
+          '@mariozechner/pi-agent-core',
+          'typebox',
+          'pdfjs-dist',
+        ],
         output: { format: 'es', entryFileNames: '[name].js' },
       },
     },
@@ -54,6 +65,11 @@ export default defineConfig({
     build: { rollupOptions: { output: { format: 'cjs', entryFileNames: 'index.cjs' } } },
   },
   renderer: {
+    build: {
+      // Never inline font binaries into CSS data: URLs so `font-src 'self'`
+      // can load KaTeX fonts offline over file://.
+      assetsInlineLimit: (filePath) => (/\.(woff2?|ttf|otf)(\?.*)?$/i.test(filePath) ? false : undefined),
+    },
     plugins: [
       react(),
       tailwindcss(),

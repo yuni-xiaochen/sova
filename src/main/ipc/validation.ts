@@ -181,6 +181,8 @@ const checks = {
     action: optional(oneOf('explain', 'derive-formula', 'example', 'save-card', 'add-vocab')),
     selection: optional(anchor),
     surroundingContext: optional(text),
+    documentId: optional(nonempty),
+    currentPage: optional(positive),
   }),
   'agent.cancelTurn': shape(turn),
   'settings.get': noRequest,

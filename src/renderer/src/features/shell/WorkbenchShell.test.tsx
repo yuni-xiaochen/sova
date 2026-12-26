@@ -146,7 +146,7 @@ it('isolates the active turn, streams text and releases the subscription', async
     listener({ sessionId: 'doc', event: { type: 'delta.text', turnId, text: '示例回答' } })
   })
   expect(screen.queryByText('忽略')).toBeNull()
-  expect(screen.getByText('示例回答')).toBeVisible()
+  expect(await screen.findByText('示例回答')).toBeVisible()
   fireEvent.click(screen.getByText('停止生成'))
   expect(invoke).toHaveBeenCalledWith('agent.cancelTurn', { sessionId: 'doc', turnId })
   cleanup()

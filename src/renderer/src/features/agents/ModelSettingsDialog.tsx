@@ -1,0 +1,324 @@
+import { Dialog } from '@base-ui/react/dialog'
+import { KeyRound, RefreshCw, X } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import type {
+  AppSettings,
+  ModelProviderConfigPatch,
+  ModelProviderPresetId,
+} from '../../../../shared/index.ts'
+import { Button } from '../../components/ui/Button.tsx'
+import { useShell } from '../shell/store.ts'
+import { PROVIDER_FALLBACKS, useAgentStore } from './store.ts'
+
+interface PresetMeta {
+  id: ModelProviderPresetId
+  name: string
+  hint: string
+}
+
+const PRESETS: PresetMeta[] = [
+  {
+    id: 'fake-agent',
+    name: '本地演示 (fake-agent)',
+    hint: '零 Token 脚本化演示，无需网络与 API Key。',
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek (deepseek)',
+    hint: '默认 Base URL：https://api.deepseek.com，默认模型：deepseek-chat。',
+  },
+  {
+    id: 'openai-compatible',
+    name: 'OpenAI 兼容 (openai-compatible)',
+    hint: '默认 Base URL：https://api.openai.com/v1，默认模型：gpt-4o-mini。',
+  },
+]
+
+const PLACEHOLDERS: Record<ModelProviderPresetId, { baseUrl: string; model: string }> = {
+  'fake-agent': { baseUrl: '', model: '' },
+  deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  'openai-compatible': { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+}
+
+interface ProviderDraft {
+  label: string
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+}
+
+type ProviderDrafts = Record<ModelProviderPresetId, ProviderDraft>
+
+function draftsFromSettings(settings: AppSettings): ProviderDrafts {
+  const build = (id: ModelProviderPresetId): ProviderDraft => {
+    const fallback = PROVIDER_FALLBACKS[id]
+    const config = settings.providers?.[id]
+    return {
+      label: config?.label?.trim() || fallback.label,
+      baseUrl: config?.baseUrl ?? '',
+      model: config?.model ?? '',
+      hasApiKey: config?.hasApiKey === true,
+    }
+  }
+  return {
+    'fake-agent': build('fake-agent'),
+    deepseek: build('deepseek'),
+    'openai-compatible': build('openai-compatible'),
+  }
+}
+
+function validHttpUrl(value: string) {
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.hostname)
+  } catch {
+    return false
+  }
+}
+
+export function ModelSettingsDialog() {
+  const open = useShell((state) => state.settingsOpen)
+  const setSettingsOpen = useShell((state) => state.setSettingsOpen)
+  const [drafts, setDrafts] = useState<ProviderDrafts | undefined>()
+  const [selected, setSelected] = useState<ModelProviderPresetId>('fake-agent')
+  const [apiKeyInput, setApiKeyInput] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [error, setError] = useState<string>()
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true)
+    setLoadError(false)
+    try {
+      const response = await window.sova.invoke('settings.get')
+      if (!response.ok || !response.data?.providers || !response.data.activeProvider) {
+        throw new Error()
+      }
+      setDrafts(draftsFromSettings(response.data))
+      setSelected(response.data.activeProvider)
+    } catch {
+      setLoadError(true)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    setApiKeyInput('')
+    setError(undefined)
+    void loadSettings()
+  }, [open, loadSettings])
+
+  function chooseProvider(id: ModelProviderPresetId) {
+    setSelected(id)
+    setApiKeyInput('')
+    setError(undefined)
+  }
+
+  function updateDraft(field: 'baseUrl' | 'model', value: string) {
+    setDrafts((current) =>
+      current ? { ...current, [selected]: { ...current[selected], [field]: value } } : current,
+    )
+  }
+
+  async function save() {
+    if (!drafts || saving) return
+    const draft = drafts[selected]
+    const baseUrl = draft.baseUrl.trim()
+    const model = draft.model.trim()
+    if (selected !== 'fake-agent' && baseUrl && !validHttpUrl(baseUrl)) {
+      setError('请输入有效的 http(s) Base URL')
+      return
+    }
+    const patch: ModelProviderConfigPatch = {
+      ...(selected === 'fake-agent' ? {} : { baseUrl, model }),
+      ...(selected !== 'fake-agent' && apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
+    }
+    setSaving(true)
+    setError(undefined)
+    try {
+      const response = await window.sova.invoke('settings.update', {
+        activeProvider: selected,
+        providers: { [selected]: patch },
+      })
+      if (!response.ok) throw new Error(response.error?.message || '保存设置失败')
+      if (response.data?.providers) {
+        setDrafts(draftsFromSettings(response.data))
+        setSelected(response.data.activeProvider ?? selected)
+      }
+      setApiKeyInput('')
+      await useAgentStore.getState().loadProvider()
+      setSettingsOpen(false)
+    } catch (caught) {
+      setError(caught instanceof Error && caught.message ? caught.message : '保存设置失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function clearKey() {
+    if (!drafts || clearing || selected === 'fake-agent') return
+    setClearing(true)
+    setError(undefined)
+    try {
+      const response = await window.sova.invoke('settings.update', {
+        providers: { [selected]: { apiKey: null } },
+      })
+      if (!response.ok) throw new Error(response.error?.message || '清除密钥失败')
+      if (response.data?.providers) setDrafts(draftsFromSettings(response.data))
+      setApiKeyInput('')
+      await useAgentStore.getState().loadProvider()
+    } catch (caught) {
+      setError(caught instanceof Error && caught.message ? caught.message : '清除密钥失败')
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  const draft = drafts?.[selected]
+  const placeholders = PLACEHOLDERS[selected]
+  const selectedMeta = PRESETS.find((preset) => preset.id === selected) ?? PRESETS[0]
+
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => setSettingsOpen(next)}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="agent-dialog-backdrop" />
+        <Dialog.Popup className="agent-dialog">
+          <header className="agent-dialog-header">
+            <div>
+              <Dialog.Title className="agent-dialog-title">模型设置</Dialog.Title>
+              <Dialog.Description className="agent-dialog-description text-caption text-muted">
+                选择智能体使用的模型服务商。API Key 仅保存到本地安全存储，绝不回显明文。
+              </Dialog.Description>
+            </div>
+            <Dialog.Close className="control icon-button" aria-label="关闭模型设置">
+              <X />
+            </Dialog.Close>
+          </header>
+
+          {loading && !drafts ? (
+            <div className="skeleton" aria-label="正在读取模型设置" />
+          ) : loadError && !drafts ? (
+            <div className="agent-dialog-error">
+              <p role="alert">读取模型设置失败，请重试。</p>
+              <Button type="button" onClick={() => void loadSettings()}>
+                <RefreshCw />
+                <span>重试</span>
+              </Button>
+            </div>
+          ) : (
+            <>
+              <div className="agent-preset-list" role="radiogroup" aria-label="模型服务商">
+                {PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected === preset.id}
+                    className="agent-preset"
+                    onClick={() => chooseProvider(preset.id)}
+                  >
+                    <strong>{preset.name}</strong>
+                    <span className="text-caption text-muted">{preset.hint}</span>
+                  </button>
+                ))}
+              </div>
+
+              {selected === 'fake-agent' ? (
+                <p className="agent-dialog-note text-secondary">
+                  已选择本地演示 (fake-agent)：无需 Base URL、模型或 API Key，零 Token 输出 Markdown 与
+                  LaTeX 示例。
+                </p>
+              ) : (
+                <div className="agent-dialog-fields">
+                  <p className="text-caption text-secondary">{selectedMeta.hint}</p>
+                  <label className="agent-field">
+                    <span>Base URL</span>
+                    <input
+                      className="field"
+                      type="url"
+                      aria-label="Base URL"
+                      inputMode="url"
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder={placeholders.baseUrl}
+                      value={draft?.baseUrl ?? ''}
+                      onChange={(event) => updateDraft('baseUrl', event.target.value)}
+                    />
+                  </label>
+                  <label className="agent-field">
+                    <span>Model</span>
+                    <input
+                      className="field"
+                      type="text"
+                      aria-label="Model"
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder={placeholders.model}
+                      value={draft?.model ?? ''}
+                      onChange={(event) => updateDraft('model', event.target.value)}
+                    />
+                  </label>
+                  <div className="agent-field">
+                    <span className="flex items-center justify-between gap-2">
+                      <span>API Key</span>
+                      <span className="text-caption text-muted" data-testid="api-key-status">
+                        <KeyRound className="inline" />
+                        {draft?.hasApiKey ? '已配置' : '未配置'}
+                      </span>
+                    </span>
+                    <div className="agent-key-row">
+                      <input
+                        className="field"
+                        type="password"
+                        aria-label="API Key"
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        placeholder={
+                          draft?.hasApiKey
+                            ? '已配置（留空则保留现有密钥）'
+                            : '输入新的 API Key'
+                        }
+                        value={apiKeyInput}
+                        onChange={(event) => setApiKeyInput(event.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        className="danger"
+                        aria-label="清除密钥 (null)"
+                        title="清除密钥 (null)"
+                        disabled={!draft?.hasApiKey || clearing}
+                        onClick={() => void clearKey()}
+                      >
+                        {clearing ? '清除中…' : '清除密钥'}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {error && <p role="alert">{error}</p>}
+
+              <footer className="agent-dialog-actions">
+                <Dialog.Close className="control px-2" disabled={saving}>
+                  取消
+                </Dialog.Close>
+                <Button
+                  type="button"
+                  className="primary"
+                  disabled={!drafts || saving}
+                  onClick={() => void save()}
+                >
+                  {saving ? '保存中…' : '保存设置'}
+                </Button>
+              </footer>
+            </>
+          )}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}

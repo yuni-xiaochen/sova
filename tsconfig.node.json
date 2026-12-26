@@ -20,8 +20,10 @@
     "src/theme-sync.test.ts",
     "src/renderer/src/features/shell/store.ts",
     "src/renderer/src/features/library/selectionStorage.ts",
+    "src/agent-host/**/*.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
-    "src/shared/**/*.ts"
+    "src/shared/**/*.ts",
+    "tools/fake-agent/**/*.ts"
   ]
 }

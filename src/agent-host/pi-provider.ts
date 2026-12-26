@@ -1,0 +1,362 @@
+import { Agent, type AgentEvent, type AgentTool } from '@mariozechner/pi-agent-core'
+import type { AssistantMessage, Message } from '@mariozechner/pi-ai'
+import type {
+  AgentProvider,
+  AgentStreamEvent,
+  AgentTurnRequest,
+} from '../shared/agent.ts'
+import type { ModelProviderConfig, ModelProviderPresetId } from '../shared/ipc.ts'
+import {
+  createEventMapper,
+  type AgentEventMapper,
+  type MapperCustomEvent,
+  type MapperSdkEvent,
+} from './event-mapper.ts'
+import {
+  createPiModel,
+  ProviderConfigurationError,
+  resolveProviderRoute,
+  sanitizeErrorMessage,
+} from './providers.ts'
+import { getAgentRole } from './roles.ts'
+import {
+  createRoleTools,
+  authorizedDocumentId,
+  type AgentToolPdfOptions,
+  type AgentToolStorage,
+} from './tools.ts'
+
+export interface PiTurnOptions {
+  providerId: Exclude<ModelProviderPresetId, 'fake-agent'>
+  config: Pick<ModelProviderConfig, 'label' | 'baseUrl' | 'model'>
+}
+
+export interface PiAgentProviderDependencies {
+  storage: AgentToolStorage
+  getProviderApiKey(providerId: ModelProviderPresetId): Promise<string | undefined>
+  pdf?: AgentToolPdfOptions
+  maxHistoryTurns?: number
+  maxSessions?: number
+  now?: () => string
+}
+
+interface SessionMemory {
+  messages: Message[]
+  documentId?: string
+}
+
+const MAX_PROMPT_CONTEXT_CHARS = 2000
+
+class AsyncEventQueue<T> implements AsyncIterable<T> {
+  private items: T[] = []
+  private waiters: Array<(result: IteratorResult<T>) => void> = []
+  private closed = false
+
+  push(item: T) {
+    if (this.closed) return
+    const waiter = this.waiters.shift()
+    if (waiter) waiter({ value: item, done: false })
+    else this.items.push(item)
+  }
+
+  close() {
+    if (this.closed) return
+    this.closed = true
+    while (this.waiters.length > 0) {
+      this.waiters.shift()!({ value: undefined as T, done: true })
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    return {
+      next: () => {
+        if (this.items.length > 0) {
+          return Promise.resolve({ value: this.items.shift()!, done: false })
+        }
+        if (this.closed) {
+          return Promise.resolve({ value: undefined as T, done: true })
+        }
+        return new Promise((resolvePromise) => {
+          this.waiters.push(resolvePromise)
+        })
+      },
+      return: () => {
+        this.close()
+        return Promise.resolve({ value: undefined as T, done: true })
+      },
+    }
+  }
+}
+
+function trimHistory(messages: Message[], maxTurns: number): Message[] {
+  let turns = 0
+  let boundary = 0
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]!.role !== 'user') continue
+    turns++
+    if (turns === maxTurns) boundary = index
+    if (turns > maxTurns) return messages.slice(boundary)
+  }
+  return messages
+}
+
+function cloneMessages(messages: Message[]): Message[] {
+  return structuredClone(messages)
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  explain: '大白话解释',
+  'derive-formula': '推导公式',
+  example: '举例子',
+  'save-card': '提炼为知识卡片',
+  'add-vocab': '加入生词本',
+}
+
+export function buildUserPrompt(request: AgentTurnRequest): string {
+  const sections: string[] = [request.prompt.trim()]
+  if (request.action) {
+    sections.push(`用户操作意图：${ACTION_LABELS[request.action] ?? request.action}`)
+  }
+  const quote = request.selection?.exactQuote?.trim()
+  if (quote) {
+    sections.push(
+      `选中原文（第 ${request.selection!.page} 页）：\n"""\n${quote.slice(0, MAX_PROMPT_CONTEXT_CHARS)}\n"""`,
+    )
+  }
+  const surrounding = request.surroundingContext?.trim()
+  if (surrounding) {
+    sections.push(`相邻上下文：\n${surrounding.slice(0, MAX_PROMPT_CONTEXT_CHARS)}`)
+  }
+  const documentId = authorizedDocumentId(request)
+  if (documentId) {
+    const page = request.selection?.page ?? request.currentPage
+    sections.push(
+      `当前授权文档 ID：${documentId}${page ? `，当前阅读页：第 ${page} 页` : ''}。需要核对原文时请调用 read_document_context 工具。`,
+    )
+  }
+  return sections.join('\n\n')
+}
+
+/**
+ * Pi Agent SDK backed provider. Keeps bounded, in-memory conversation history per
+ * sessionId; cancelled or failed turns never pollute that history.
+ */
+export class PiAgentProvider implements AgentProvider {
+  readonly id = 'pi-agent'
+  private readonly sessions = new Map<string, SessionMemory>()
+  private readonly activeControllers = new Set<AbortController>()
+  private readonly maxHistoryTurns: number
+  private readonly maxSessions: number
+  private readonly now?: () => string
+
+  constructor(private readonly deps: PiAgentProviderDependencies) {
+    this.maxHistoryTurns = Math.max(1, deps.maxHistoryTurns ?? 10)
+    this.maxSessions = Math.max(1, deps.maxSessions ?? 64)
+    this.now = deps.now
+  }
+
+  clearSession(sessionId: string) {
+    this.sessions.delete(sessionId)
+  }
+
+  clearDocumentSessions(documentIds: string[]) {
+    const ids = new Set(documentIds)
+    for (const [sessionId, memory] of [...this.sessions]) {
+      if (ids.has(sessionId) || (memory.documentId !== undefined && ids.has(memory.documentId))) {
+        this.sessions.delete(sessionId)
+      }
+    }
+  }
+
+  clearAll() {
+    this.sessions.clear()
+  }
+
+  dispose() {
+    for (const controller of this.activeControllers) controller.abort()
+    this.activeControllers.clear()
+    this.sessions.clear()
+  }
+
+  private readHistory(sessionId: string): Message[] {
+    const memory = this.sessions.get(sessionId)
+    return memory ? cloneMessages(memory.messages) : []
+  }
+
+  private rememberDocument(sessionId: string, documentId: string | undefined) {
+    if (!documentId) return
+    const existing = this.sessions.get(sessionId)
+    if (existing) existing.documentId = documentId
+  }
+
+  /** A fresh conversation (e.g. after "clear") for the same document releases older memory. */
+  private releaseStaleDocumentSessions(sessionId: string, documentId: string | undefined) {
+    if (!documentId) return
+    for (const [key, memory] of [...this.sessions]) {
+      if (key !== sessionId && memory.documentId === documentId) this.sessions.delete(key)
+    }
+  }
+
+  private appendHistory(sessionId: string, documentId: string | undefined, messages: Message[]) {
+    const existing = this.sessions.get(sessionId)
+    const combined = [...(existing?.messages ?? []), ...messages]
+    const trimmed = trimHistory(combined, this.maxHistoryTurns)
+    this.sessions.delete(sessionId)
+    this.sessions.set(sessionId, {
+      messages: cloneMessages(trimmed),
+      documentId: documentId ?? existing?.documentId,
+    })
+    while (this.sessions.size > this.maxSessions) {
+      const oldest = this.sessions.keys().next().value
+      if (oldest === undefined) break
+      this.sessions.delete(oldest)
+    }
+  }
+
+  async *streamTurn(
+    request: AgentTurnRequest,
+    outerSignal?: AbortSignal,
+    options?: PiTurnOptions,
+  ): AsyncIterable<AgentStreamEvent> {
+    const queue = new AsyncEventQueue<AgentStreamEvent>()
+    const controller = new AbortController()
+    this.activeControllers.add(controller)
+    let finished = false
+    let agentAbort: (() => void) | undefined
+    let secret: string | undefined
+    let failed = false
+    const mapper: AgentEventMapper = createEventMapper({
+      turnId: request.turnId,
+      role: request.role,
+      now: this.now,
+      sanitizeError: (message) => sanitizeErrorMessage(message, secret),
+    })
+    const push = (events: AgentStreamEvent[]) => {
+      for (const event of events) queue.push(event)
+    }
+    const emit = (event: MapperCustomEvent) => push(mapper.emit(event))
+    const forwardAbort = () => controller.abort(outerSignal?.reason)
+    if (outerSignal?.aborted) forwardAbort()
+    else outerSignal?.addEventListener('abort', forwardAbort, { once: true })
+
+    const run = (async () => {
+      try {
+        push(mapper.open())
+        if (controller.signal.aborted) {
+          failed = true
+          push(mapper.cancel())
+          return
+        }
+        if (!options) throw new ProviderConfigurationError('模型服务配置缺失')
+        const route = resolveProviderRoute(options.providerId, options.config)
+        const model = createPiModel(route)
+
+        let apiKey: string | undefined
+        try {
+          apiKey = await this.deps.getProviderApiKey(options.providerId)
+        } catch {
+          throw new ProviderConfigurationError('读取 API Key 失败，请检查本地安全存储。')
+        }
+        secret = apiKey
+        if (!apiKey) throw new ProviderConfigurationError('尚未配置 API Key，请在模型设置中填写。')
+        if (controller.signal.aborted) {
+          failed = true
+          push(mapper.cancel())
+          return
+        }
+
+        const documentId = authorizedDocumentId(request)
+        this.releaseStaleDocumentSessions(request.sessionId, documentId)
+        this.rememberDocument(request.sessionId, documentId)
+        const history = this.readHistory(request.sessionId)
+        const tools: AgentTool<any, any>[] = createRoleTools({
+          request,
+          storage: this.deps.storage,
+          emit,
+          signal: controller.signal,
+          pdf: this.deps.pdf,
+        })
+        const agent = new Agent({
+          initialState: {
+            systemPrompt: getAgentRole(request.role).systemPrompt,
+            model,
+            tools,
+            messages: cloneMessages(history),
+            thinkingLevel: 'off',
+          },
+          getApiKey: () => apiKey,
+          sessionId: request.sessionId,
+        })
+        const onAbort = () => agent.abort()
+        agentAbort = onAbort
+        if (controller.signal.aborted) agent.abort()
+        else controller.signal.addEventListener('abort', onAbort, { once: true })
+        const unsubscribe = agent.subscribe((event: AgentEvent) => {
+          push(mapper.push(event as unknown as MapperSdkEvent))
+        })
+        try {
+          await agent.prompt(buildUserPrompt(request))
+          await agent.waitForIdle()
+        } catch (error) {
+          failed = true
+          push(mapper.fail('PROVIDER_ERROR', sanitizeErrorMessage(error, apiKey)))
+        } finally {
+          unsubscribe()
+          controller.signal.removeEventListener('abort', onAbort)
+          agentAbort = undefined
+        }
+
+        const newMessages = agent.state.messages.slice(history.length)
+        const errored = newMessages.some(
+          (message) =>
+            message.role === 'assistant' &&
+            (message.stopReason === 'error' || message.stopReason === 'aborted'),
+        )
+        if (controller.signal.aborted) {
+          failed = true
+          push(mapper.cancel())
+        } else if (errored) {
+          failed = true
+          if (!mapper.isTerminal) {
+            const failedMessage = newMessages.find(
+              (message): message is AssistantMessage =>
+                message.role === 'assistant' && Boolean(message.errorMessage),
+            )
+            push(
+              mapper.fail(
+                'PROVIDER_ERROR',
+                sanitizeErrorMessage(failedMessage?.errorMessage ?? '模型服务返回错误', apiKey),
+              ),
+            )
+          }
+        } else if (!mapper.isTerminal) {
+          push(mapper.complete())
+        }
+        if (!failed && mapper.outcome === 'completed') {
+          this.appendHistory(request.sessionId, documentId, newMessages)
+        }
+      } catch (error) {
+        failed = true
+        push(mapper.fail('PROVIDER_ERROR', sanitizeErrorMessage(error, secret)))
+      } finally {
+        finished = true
+        queue.close()
+      }
+    })()
+    // Avoid unhandled rejection warnings if the consumer stops early.
+    void run.catch(() => {})
+
+    try {
+      for await (const event of queue) {
+        yield event
+      }
+    } finally {
+      outerSignal?.removeEventListener('abort', forwardAbort)
+      this.activeControllers.delete(controller)
+      if (!finished) {
+        controller.abort()
+        agentAbort?.()
+      }
+    }
+  }
+}

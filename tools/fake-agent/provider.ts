@@ -1,21 +1,65 @@
-import type { AgentProvider, AgentStreamEvent, AgentTurnRequest } from '../../src/shared/index.ts'
+import type {
+  AgentCardDraft,
+  AgentProvider,
+  AgentRoleId,
+  AgentStreamEvent,
+  AgentTurnRequest,
+} from '../../src/shared/index.ts'
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('Aborted'))
-      return
+function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    function onAbort() {
+      clearTimeout(timer)
+      resolve(false)
     }
-    const timer = setTimeout(resolve, ms)
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        reject(new Error('Aborted'))
-      },
-      { once: true },
-    )
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+interface RoleScript {
+  thinking: (page: number) => string
+  chunks: (quote: string) => string[]
+  cardPrefix: string
+}
+
+const SCRIPTS: Record<AgentRoleId, RoleScript> = {
+  tutor: {
+    thinking: (page) => `正在结合第 ${page} 页上下文拆解选中概念，并准备直觉解释与公式说明……`,
+    chunks: (quote) => [
+      `### 概念拆解（伴读助教）\n\n`,
+      `你选中的「${quote}」可以从直觉和数学两层理解：\n`,
+      `1. **直觉理解**：参数更新沿着损失函数下降最快的方向移动，步长由学习率 $\\eta$ 控制。\n`,
+      `2. **数学表达**：一阶更新规则可以写成\n$$\\theta_{t+1} = \\theta_t - \\eta \\nabla_\\theta \\mathcal{L}(\\theta_t)$$\n`,
+      `3. **关键注意点**：当学习率 $\\eta$ 过大时，更新可能越过极小值导致震荡；过小则收敛缓慢。\n`,
+    ],
+    cardPrefix: '概念笔记',
+  },
+  researcher: {
+    thinking: (page) => `正在从第 ${page} 页原文梳理研究问题、方法假设与证据链……`,
+    chunks: (quote) => [
+      `### 研究视角（科研助手）\n\n`,
+      `围绕「${quote}」，可以把材料拆成研究问题、方法与证据三层：\n`,
+      `- **研究目标**：最小化经验风险 $\\mathcal{L}(\\theta)=\\frac{1}{N}\\sum_{i=1}^{N}\\ell_i(\\theta)$。\n`,
+      `- **方法观察**：在局部区域内，一阶近似给出\n$$\\theta_{t+1} = \\theta_t - \\eta \\nabla_\\theta \\mathcal{L}(\\theta_t)$$\n`,
+      `- **可验证方向**：比较 $\\eta$ 的衰减策略对收敛稳定性的影响，并记录实验条件与基线。\n`,
+    ],
+    cardPrefix: '研究笔记',
+  },
+  curator: {
+    thinking: (page) => `正在提炼第 ${page} 页要点，并整理为便于复习的结构化知识卡片……`,
+    chunks: (quote) => [
+      `### 知识卡片提炼（知识整理员）\n\n`,
+      `- **关键词**：${quote.slice(0, 32)}\n`,
+      `- **核心公式**：梯度下降更新规则 $$\\theta_{t+1} = \\theta_t - \\eta \\nabla_\\theta \\mathcal{L}(\\theta_t)$$，其中 $\\nabla_\\theta \\mathcal{L}(\\theta_t)$ 是当前参数的梯度。\n`,
+      `- **复习线索**：用自己的话解释学习率 $\\eta$ 的作用，并补充一个具体例子。\n`,
+    ],
+    cardPrefix: '知识卡片',
+  },
 }
 
 /**
@@ -40,27 +84,38 @@ export class FakeAgentProvider implements AgentProvider {
       startedAt: new Date().toISOString(),
     }
 
-    const quote = request.selection?.exactQuote ?? request.prompt
-    const page = request.selection?.page ?? 1
-    const docId = request.selection?.documentId ?? 'demo-doc'
+    const quote = request.selection?.exactQuote?.trim() || request.prompt.trim()
+    const page = Math.max(1, Math.trunc(request.selection?.page ?? request.currentPage ?? 1))
+    const docId = request.selection?.documentId ?? request.documentId ?? 'demo-doc'
+    const script = SCRIPTS[request.role] ?? SCRIPTS.tutor
 
     yield {
       type: 'delta.thinking',
       turnId: request.turnId,
-      text: `正在结合第 ${page} 页上下文分析选中片段……`,
+      text: script.thinking(page),
     }
-    await sleep(this.chunkDelayMs, signal)
+    if (!(await sleep(this.chunkDelayMs, signal))) {
+      yield {
+        type: 'turn.error',
+        turnId: request.turnId,
+        code: 'CANCELLED',
+        message: 'Turn cancelled',
+      }
+      return
+    }
 
-    const chunks = [
-      `### 概念拆解（角色：${request.role}）\n\n`,
-      `你选中的片段「${quote}」核心含义可以拆成两层：\n`,
-      `1. **直觉理解**：它定义了局部变化率与优化方向之间的映射关系。\n`,
-      `2. **关键注意点**：在离散化或高维情形下，需要留意数值稳定性与边界条件。\n`,
-    ]
-
+    const chunks = script.chunks(quote)
     for (const chunk of chunks) {
       yield { type: 'delta.text', turnId: request.turnId, text: chunk }
-      await sleep(this.chunkDelayMs, signal)
+      if (!(await sleep(this.chunkDelayMs, signal))) {
+        yield {
+          type: 'turn.error',
+          turnId: request.turnId,
+          code: 'CANCELLED',
+          message: 'Turn cancelled',
+        }
+        return
+      }
     }
 
     yield {
@@ -72,14 +127,36 @@ export class FakeAgentProvider implements AgentProvider {
       },
     }
 
+    const hasSource = Boolean(request.selection || request.documentId)
+    const source = hasSource
+      ? {
+          documentId: docId,
+          documentTitle: '当前文档',
+          page,
+          exactQuote: quote,
+          quote,
+          ...(request.selection
+            ? {
+                prefix: request.selection.prefix,
+                suffix: request.selection.suffix,
+                startOffset: request.selection.startOffset,
+                endOffset: request.selection.endOffset,
+                rects: request.selection.rects,
+              }
+            : {}),
+        }
+      : undefined
+    const draft: AgentCardDraft = {
+      title: `${script.cardPrefix}：${quote.slice(0, 24)}`,
+      body: chunks.join(''),
+      tags: [request.role, request.action ?? 'note'],
+      ...(source ? { source } : {}),
+    }
+
     yield {
       type: 'card.suggested',
       turnId: request.turnId,
-      draft: {
-        title: `概念笔记：${quote.slice(0, 24)}`,
-        body: chunks.join(''),
-        tags: [request.role, request.action ?? 'note'],
-      },
+      draft,
     }
 
     yield {

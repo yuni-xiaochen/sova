@@ -25,14 +25,20 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.2.0",
+    "@mariozechner/pi-agent-core": "^0.73.1",
+    "@mariozechner/pi-ai": "^0.73.1",
+    "@streamdown/math": "^1.1.0",
     "better-sqlite3": "^13.2.0",
     "clsx": "^2.1.1",
+    "katex": "^0.19.2",
     "lucide-react": "^0.577.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-resizable-panels": "^4.6.0",
+    "streamdown": "^2.8.4",
     "tailwind-merge": "^3.5.0",
+    "typebox": "^1.1.24",
     "zustand": "^5.0.11"
   },
   "devDependencies": {

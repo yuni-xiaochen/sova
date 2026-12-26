@@ -61,6 +61,10 @@ interface ShellState {
   actionError?: string
   selectionVersion: number
   mutationVersion: number
+  cardsVersion: number
+  bumpCardsVersion: () => void
+  settingsOpen: boolean
+  setSettingsOpen: (open: boolean) => void
 }
 
 let jumpSequence = 0
@@ -160,6 +164,14 @@ export const useShell = create<ShellState>((set, get) => ({
   importing: false,
   selectionVersion: 0,
   mutationVersion: 0,
+  cardsVersion: 0,
+  bumpCardsVersion() {
+    set((state) => ({ cardsVersion: state.cardsVersion + 1 }))
+  },
+  settingsOpen: false,
+  setSettingsOpen(open) {
+    set({ settingsOpen: open })
+  },
 }))
 
 export function selectedDocument(state: ShellState) {

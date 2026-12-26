@@ -63,6 +63,7 @@
   /* Elevation & inset rings */
   --ring-card: 0 0 0 var(--hairline) var(--border-default);
   --ring-strong: 0 0 0 var(--hairline) var(--border-strong);
+  --backdrop: rgb(15 15 20 / 32%);
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 5%), 0 4px 10px -4px rgb(0 0 0 / 8%);
   --shadow-md: 0 2px 6px rgb(0 0 0 / 7%), 0 12px 24px -8px rgb(0 0 0 / 12%);
   --shadow-lg: 0 4px 12px rgb(0 0 0 / 10%), 0 24px 48px -12px rgb(0 0 0 / 18%);
@@ -153,6 +154,7 @@
   --duration-reader-focus: 1800ms;
 
   /* Dark mode top-edge highlight + stronger ambient shadows */
+  --backdrop: rgb(0 0 0 / 58%);
   --shadow-sm: inset 0 1px 0 rgb(255 255 255 / 5%), 0 2px 8px rgb(0 0 0 / 38%);
   --shadow-md: inset 0 1px 0 rgb(255 255 255 / 6%), 0 12px 28px -6px rgb(0 0 0 / 50%);
   --shadow-lg: inset 0 1px 0 rgb(255 255 255 / 7%), 0 24px 52px -10px rgb(0 0 0 / 62%);

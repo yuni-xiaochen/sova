@@ -339,22 +339,32 @@ it('cancels only the matching session and emits a single terminal CANCELLED even
   const { invoke, send } = await host()
   vi.useFakeTimers()
   const ids = { sessionId: 'course', turnId: 'turn' }
-  await invoke('agent.startTurn', { ...ids, role: 'tutor', prompt: '解释' })
-  await invoke('agent.cancelTurn', { ...ids, sessionId: 'other' })
-  vi.advanceTimersByTime(350)
-  expect(send).toHaveBeenLastCalledWith(
-    'agent.streamEvent',
-    expect.objectContaining({
-      event: expect.objectContaining({ type: 'delta.text' }),
-    }),
-  )
-  expect(await invoke('agent.cancelTurn', ids)).toMatchObject({ data: { cancelled: true } })
-  vi.runAllTimers()
-  expect(send).toHaveBeenCalledTimes(3)
-  expect(send).toHaveBeenLastCalledWith('agent.streamEvent', {
-    sessionId: ids.sessionId,
-    event: expect.objectContaining({ type: 'turn.error', turnId: ids.turnId, code: 'CANCELLED' }),
+  await invoke('agent.startTurn', {
+    ...ids,
+    role: 'tutor',
+    prompt: '解释',
+    documentId: 'course',
+    currentPage: 1,
   })
+  await invoke('agent.cancelTurn', { ...ids, sessionId: 'other' })
+  await vi.advanceTimersByTimeAsync(25)
+  expect(send.mock.calls.some(([, payload]) => payload.event.type === 'delta.text')).toBe(true)
+  expect(await invoke('agent.cancelTurn', ids)).toMatchObject({ data: { cancelled: true } })
+  const delivered = send.mock.calls.map(([, payload]) => payload.event)
+  const terminals = delivered.filter(
+    (event) => event.type === 'turn.error' || event.type === 'turn.completed',
+  )
+  expect(terminals).toHaveLength(1)
+  expect(terminals[0]).toMatchObject({
+    type: 'turn.error',
+    turnId: ids.turnId,
+    code: 'CANCELLED',
+  })
+  expect(delivered.at(-1)).toMatchObject({ type: 'turn.error', code: 'CANCELLED' })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(
+    send.mock.calls.filter(([, payload]) => payload.event.type === 'turn.error'),
+  ).toHaveLength(1)
 })
 
 it('rejects invalid arguments on every channel without mutating collections or starting turns', async () => {
@@ -416,6 +426,22 @@ it('rejects invalid arguments on every channel without mutating collections or s
     ['cards.delete', { cardId: card.id, extra: true }],
     ['agent.startTurn', { sessionId: 's', turnId: 't', prompt: 'test' }],
     ['agent.startTurn', { sessionId: 's', turnId: 't', prompt: 'test', role: 'invalid' }],
+    [
+      'agent.startTurn',
+      { sessionId: 's', turnId: 't', role: 'tutor', prompt: 'test', documentId: '' },
+    ],
+    [
+      'agent.startTurn',
+      { sessionId: 's', turnId: 't', role: 'tutor', prompt: 'test', documentId: '  ' },
+    ],
+    [
+      'agent.startTurn',
+      { sessionId: 's', turnId: 't', role: 'tutor', prompt: 'test', currentPage: 0 },
+    ],
+    [
+      'agent.startTurn',
+      { sessionId: 's', turnId: 't', role: 'tutor', prompt: 'test', currentPage: 1.5 },
+    ],
     ['agent.cancelTurn', {}],
     ['settings.get', null],
     ['settings.get', undefined, 'extra'],
@@ -494,23 +520,35 @@ it.each([
 )
 
 it('clears all timers when the sender is destroyed and isolates replacement windows', async () => {
-  const { original, replaceWindow, invoke } = await host()
+  const { original, replaceWindow, invoke, send } = await host()
   vi.useFakeTimers()
-  const turn = { sessionId: 's', turnId: 'a', role: 'tutor', prompt: 'test' } as const
+  const turn = {
+    sessionId: 's',
+    turnId: 'a',
+    role: 'tutor',
+    prompt: 'test',
+    documentId: 'doc-session',
+  } as const
   await invoke('agent.startTurn', turn)
   await invoke('agent.startTurn', { ...turn, turnId: 'b' })
-  expect(vi.getTimerCount()).toBe(2)
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(vi.getTimerCount()).toBeGreaterThan(0)
   const replacement = replaceWindow()
-  vi.advanceTimersByTime(350)
-  expect(replacement.send).not.toHaveBeenCalled()
+  const originalSends = send.mock.calls.length
   original.isDestroyed.mockReturnValue(true)
   original.emit('destroyed')
   expect(vi.getTimerCount()).toBe(0)
-  vi.runAllTimers()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(send).toHaveBeenCalledTimes(originalSends)
   expect(replacement.send).not.toHaveBeenCalled()
-  expect(await invoke('agent.startTurn', turn)).toMatchObject({ ok: true })
-  vi.runAllTimers()
-  expect(replacement.send).toHaveBeenCalledTimes(6)
+  await invoke('agent.startTurn', turn)
+  await vi.runAllTimersAsync()
+  expect(replacement.send).toHaveBeenCalled()
+  expect(
+    replacement.send.mock.calls.filter(([, payload]) => payload.event.type === 'turn.completed'),
+  ).toHaveLength(1)
+  expect(replacement.send.mock.calls.at(-1)![1].event.type).toBe('turn.completed')
 })
 
 it('accepts only local HTTP development origins', () => {

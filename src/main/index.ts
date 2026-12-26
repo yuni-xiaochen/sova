@@ -12,6 +12,7 @@ import {
 } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type { ThemeMode } from '../shared/ipc.ts'
+import { createAgentHost, type AgentHost } from '../agent-host/index.ts'
 import { registerIpc } from './ipc/index.ts'
 import type { Settings } from './ipc/settings.ts'
 import { openSettings } from './ipc/settings.ts'
@@ -112,11 +113,17 @@ function waitForDrain(drain: Promise<void>) {
 function manageQuit(
   storage: ReturnType<typeof createStorageClient>,
   getSettings: () => Settings | undefined,
+  getAgentHost?: () => AgentHost | undefined,
 ) {
   let closed = false
   let closing: Promise<void> | undefined
   function beginClose() {
     closing ??= (async () => {
+      try {
+        getAgentHost?.()?.dispose()
+      } catch {
+        // Agent teardown must not block quit.
+      }
       try {
         const settings = getSettings()
         if (settings) await waitForDrain(settings.drain())
@@ -159,16 +166,18 @@ async function start() {
     createPdfHandler(storage, dev ? developmentEntry(dev).origin : undefined),
   )
   let activeSettings: Settings | undefined
-  manageQuit(storage, () => activeSettings)
+  let agentHost: AgentHost | undefined
+  manageQuit(storage, () => activeSettings, () => agentHost)
   const cipher = createElectronSecretCipher(safeStorage)
   const settings = await openSettings(userData, applyTheme, {
     cipher,
     secrets: createStorageSecretStore(storage),
   })
   activeSettings = settings
+  agentHost = createAgentHost({ storage, settings })
   applyTheme(settings.getTheme())
   nativeTheme.on('updated', refreshBackground)
-  registerIpc(ipcMain, settings, () => win?.webContents, storage, choosePdfFile)
+  registerIpc(ipcMain, settings, () => win?.webContents, storage, choosePdfFile, agentHost)
   installMenu(async (theme) => {
     try {
       await settings.update({ theme })
