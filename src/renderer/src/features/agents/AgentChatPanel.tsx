@@ -12,7 +12,13 @@ import { selectedDocument, useShell } from '../shell/store.ts'
 import { AgentComposer } from './AgentComposer.tsx'
 import { CardDraftCard } from './CardDraftCard.tsx'
 import { LazyMarkdownContent } from './LazyMarkdownContent.tsx'
-import { type AgentMessage, type AgentToolItem, EMPTY_SESSION, useAgentStore } from './store.ts'
+import {
+  acquireAgentStreamSubscription,
+  type AgentMessage,
+  type AgentToolItem,
+  EMPTY_SESSION,
+  useAgentStore,
+} from './store.ts'
 import { useVirtualRows } from './useVirtualRows.ts'
 
 const ROLES: { id: AgentRoleId; name: string; hint: string }[] = [
@@ -238,14 +244,13 @@ export function AgentChatPanel() {
   const setSettingsOpen = useShell((state) => state.setSettingsOpen)
   const virtual = useVirtualRows(session.messages)
 
-  // Subscription cleanup only unsubscribes; StrictMode replays cannot cancel active turns.
+  // Subscription cleanup only releases the shared reference; StrictMode replays cannot
+  // cancel active turns or duplicate delta handling across multiple mounted panels.
   useEffect(() => {
-    const off = window.sova.on('agent.streamEvent', (payload) => {
-      useAgentStore.getState().handleStreamEvent(payload)
-    })
+    const release = acquireAgentStreamSubscription()
     void useAgentStore.getState().loadProvider()
     return () => {
-      off()
+      release()
     }
   }, [])
 

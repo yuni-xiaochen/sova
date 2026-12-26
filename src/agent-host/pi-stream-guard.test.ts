@@ -215,6 +215,134 @@ describe('OpenAI-compatible transport termination verification', () => {
     )
     expect(second.at(-1)?.type).toBe('turn.completed')
   }, 20_000)
+
+  it('rejects stop/tool_calls finish reasons without matching content or tool calls', async () => {
+    const server = await startMockServer((_request, response, index) => {
+      if (index === 0) {
+        sendSse(response, [chunk({ role: 'assistant' }), chunk({}, 'stop')])
+        return
+      }
+      sendSse(response, [chunk({ role: 'assistant' }), chunk({}, 'tool_calls')])
+    })
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const emptyStop = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'empty-stop', turnId: 'empty-stop' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(emptyStop.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(emptyStop.some((event) => event.type === 'turn.completed')).toBe(false)
+
+    const noTools = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'empty-tools', turnId: 'empty-tools' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(noTools.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(noTools.some((event) => event.type === 'turn.completed')).toBe(false)
+  }, 20_000)
+
+  it('ignores finish_reason outside choices[0] and rejects malformed SSE frames', async () => {
+    const server = await startMockServer((_request, response, index) => {
+      startSse(response)
+      if (index === 0) {
+        response.write(
+          `data: ${JSON.stringify({
+            id: 'x',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: 'mock-model',
+            choices: [
+              { index: 0, delta: { role: 'assistant', content: '只有第二项结束' }, finish_reason: null },
+              { index: 1, delta: {}, finish_reason: 'stop' },
+            ],
+          })}\n\n`,
+        )
+        response.end()
+        return
+      }
+      writeChunk(response, chunk({ role: 'assistant', content: '正常内容' }))
+      response.write('data: {malformed-json\n\n')
+      writeChunk(response, chunk({}, 'stop'))
+      response.write('data: [DONE]\n\n')
+      response.end()
+    })
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const wrongChoice = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'wrong-choice', turnId: 'wrong-choice' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(wrongChoice.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(wrongChoice.some((event) => event.type === 'turn.completed')).toBe(false)
+
+    const malformed = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'malformed', turnId: 'malformed' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(malformed.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(malformed.some((event) => event.type === 'turn.completed')).toBe(false)
+  }, 20_000)
+
+  it('rejects truncated tool arguments before any tool execution or history write', async () => {
+    const server = await startMockServer((_request, response, index) => {
+      if (index === 0) {
+        sendSse(response, [
+          chunk({ role: 'assistant' }),
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: 'mt-1',
+                type: 'function',
+                function: {
+                  name: 'create_knowledge_card',
+                  arguments: '{"title":"卡片","body":"未完成',
+                },
+              },
+            ],
+          }),
+          chunk({}, 'tool_calls'),
+        ])
+        return
+      }
+      sendSse(response, [chunk({ role: 'assistant', content: '恢复成功' }), chunk({}, 'stop')])
+    })
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const events = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'truncated-tool', turnId: 'truncated-tool', prompt: '做卡片' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(events.some((event) => event.type === 'card.suggested')).toBe(false)
+    expect(events.some((event) => event.type === 'turn.completed')).toBe(false)
+    expect(events.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(server.requests).toHaveLength(1)
+
+    const recovered = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'truncated-tool', turnId: 'next-turn', prompt: '新问题' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(recovered.at(-1)?.type).toBe('turn.completed')
+    const history = server.requests[1]!.body.messages.filter((message) => message.role !== 'system')
+    expect(history).toHaveLength(1)
+    expect(JSON.stringify(history)).toContain('新问题')
+    expect(JSON.stringify(history)).not.toContain('做卡片')
+  }, 20_000)
 })
 
 describe('Current-turn secret echo redaction', () => {
@@ -316,6 +444,110 @@ describe('Current-turn secret echo redaction', () => {
       ),
     )
     expect(followUp.at(-1)?.type).toBe('turn.completed')
+    const history = server.requests[2]!.body.messages.filter((message) => message.role !== 'system')
+    expect(JSON.stringify(history)).not.toContain(secret)
+    expect(JSON.stringify(history)).toContain('[redacted]')
+  }, 20_000)
+
+  it('redacts a secret split across tool rounds and secret-named tool argument keys', async () => {
+    const secret = 'sk-round-secret-999'
+    const prefix = secret.slice(0, 9)
+    const suffix = secret.slice(9)
+    const server = await startMockServer((_request, response, index) => {
+      if (index === 0) {
+        const toolArgs = JSON.stringify({
+          title: `卡片 ${secret}`,
+          body: '正文',
+          [secret]: 'leak-as-key',
+          path: `C:\\Users\\${secret}\\secret.pdf`,
+        })
+        sendSse(response, [
+          chunk({ role: 'assistant' }),
+          chunk({ reasoning_content: `思考 ${prefix}` }),
+          chunk({ content: `前半 ${prefix}` }),
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: `external-${secret}`,
+                type: 'function',
+                function: { name: 'create_knowledge_card', arguments: toolArgs },
+              },
+            ],
+          }),
+          chunk({}, 'tool_calls'),
+        ])
+        return
+      }
+      sendSse(response, [
+        chunk({ role: 'assistant', reasoning_content: `${suffix} 思考完` }),
+        chunk({ content: `${suffix} 后半` }),
+        chunk({}, 'stop'),
+      ])
+    })
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const events = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-round',
+          turnId: 'turn-round',
+          prompt: '整理卡片',
+        }),
+        undefined,
+        turnOptions(server.url, secret),
+      ),
+    )
+    const serialized = JSON.stringify(events)
+    expect(serialized).not.toContain(secret)
+    expect(events.at(-1)?.type).toBe('turn.completed')
+    const text = events
+      .filter(
+        (event): event is Extract<AgentStreamEvent, { type: 'delta.text' }> =>
+          event.type === 'delta.text',
+      )
+      .map((event) => event.text)
+      .join('')
+    expect(text).toBe('前半 [redacted] 后半')
+    const thinking = events
+      .filter(
+        (event): event is Extract<AgentStreamEvent, { type: 'delta.thinking' }> =>
+          event.type === 'delta.thinking',
+      )
+      .map((event) => event.text)
+      .join('')
+    expect(thinking).toBe('思考 [redacted] 思考完')
+    const card = events.find((event) => event.type === 'card.suggested')
+    expect(card).toMatchObject({ draft: { title: '卡片 [redacted]', body: '正文' } })
+    const toolEvents = events.filter(
+      (event) => event.type === 'tool.started' || event.type === 'tool.completed',
+    )
+    expect(toolEvents).toHaveLength(2)
+    expect(toolEvents[0]).toMatchObject({ toolCallId: 'tool-1' })
+    expect(toolEvents[1]).toMatchObject({ toolCallId: 'tool-1' })
+    expect(server.requests).toHaveLength(2)
+    const followUp = server.requests[1]!.body.messages
+    expect(JSON.stringify(followUp)).not.toContain(secret)
+    // The assistant toolCall id and tool result id are mapped consistently to safe ids.
+    const assistantTool = followUp
+      .flatMap((message) => (Array.isArray(message.tool_calls) ? message.tool_calls : []))
+      .find((call) => {
+        const record = call as { function?: { name?: string } }
+        return record.function?.name === 'create_knowledge_card'
+      }) as { id?: string } | undefined
+    expect(assistantTool?.id).toMatch(/^call-\d+$/)
+
+    const next = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-round',
+          turnId: 'turn-history',
+          prompt: '下一问',
+        }),
+        undefined,
+        turnOptions(server.url, secret),
+      ),
+    )
+    expect(next.at(-1)?.type).toBe('turn.completed')
     const history = server.requests[2]!.body.messages.filter((message) => message.role !== 'system')
     expect(JSON.stringify(history)).not.toContain(secret)
     expect(JSON.stringify(history)).toContain('[redacted]')

@@ -127,6 +127,15 @@ export function trimPdfPages(
     }
     if (!granted) break
   }
+  // Any budget left after neighbor allocation returns to the target page first.
+  if (remaining > 0 && target) {
+    const current = allocations.get(target.page) ?? 0
+    const grant = Math.min(remaining, Math.max(0, demandOf(target) - current))
+    if (grant > 0) {
+      allocations.set(target.page, current + grant)
+      remaining -= grant
+    }
+  }
   let truncated = false
   const pages = rawPages.map((item) => {
     const allocation = allocations.get(item.page) ?? 0

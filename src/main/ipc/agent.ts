@@ -40,6 +40,7 @@ export function createAgent(
 ) {
   const sessions = new Set<SessionTurns>()
   const bySender = new WeakMap<WebContents, SessionTurns>()
+  const sessionDocuments = new Map<string, string | null>()
   let disposed = false
 
   function releaseIfEmpty(session: SessionTurns) {
@@ -69,7 +70,9 @@ export function createAgent(
       turns: new Map(),
       onDestroyed: () => {
         const documentIds = new Set<string>()
-        for (const record of session.turns.values()) {
+        for (const [key, record] of session.turns) {
+          const sessionId = JSON.parse(key)[0] as string
+          sessionDocuments.delete(sessionId)
           record.cancelled = true
           record.terminalSent = true
           if (record.documentId) documentIds.add(record.documentId)
@@ -104,6 +107,9 @@ export function createAgent(
 
   function cancelDocumentTurns(documentIds: string[]) {
     const ids = new Set(documentIds)
+    for (const [sessionId, bound] of [...sessionDocuments]) {
+      if (ids.has(sessionId) || (bound !== null && ids.has(bound))) sessionDocuments.delete(sessionId)
+    }
     for (const session of [...sessions]) {
       for (const [key, record] of [...session.turns]) {
         if (record.documentId && ids.has(record.documentId)) {
@@ -150,6 +156,14 @@ export function createAgent(
       }
       if (hasConflictingDocumentIds(request)) invalid()
       const authorizedDocumentId = resolveAuthorizedDocumentId(request)
+      const boundDocument = authorizedDocumentId ?? null
+      const existingBinding = sessionDocuments.get(sessionId)
+      if (existingBinding !== undefined && existingBinding !== boundDocument) {
+        throw new RequestError({
+          code: 'CONFLICT',
+          message: 'Session is bound to another document',
+        })
+      }
       const session = sessionFor(sender)
       const key = JSON.stringify([sessionId, turnId])
       if (session.turns.has(key)) {
@@ -185,6 +199,23 @@ export function createAgent(
           releaseIfEmpty(session)
         }
         return { sessionId, turnId }
+      }
+      const currentBinding = sessionDocuments.get(sessionId)
+      if (currentBinding !== undefined && currentBinding !== boundDocument) {
+        session.turns.delete(key)
+        releaseIfEmpty(session)
+        throw new RequestError({
+          code: 'CONFLICT',
+          message: 'Session is bound to another document',
+        })
+      }
+      if (currentBinding === undefined) {
+        sessionDocuments.set(sessionId, boundDocument)
+        while (sessionDocuments.size > 128) {
+          const oldest = sessionDocuments.keys().next().value
+          if (oldest === undefined) break
+          sessionDocuments.delete(oldest)
+        }
       }
       record.state = 'streaming'
       const controller = record.controller ?? new AbortController()
@@ -285,7 +316,10 @@ export function createAgent(
         const record = session.turns.get(key)
         if (record) cancelled = cancelRecord(session, key, record, turnId)
       }
-      if (clearSession) host.clearSession?.(sessionId)
+      if (clearSession) {
+        sessionDocuments.delete(sessionId)
+        host.clearSession?.(sessionId)
+      }
       return { turnId, cancelled }
     },
   } satisfies Partial<Handlers>
@@ -293,6 +327,7 @@ export function createAgent(
   function dispose() {
     if (disposed) return
     disposed = true
+    sessionDocuments.clear()
     for (const session of [...sessions]) {
       for (const record of session.turns.values()) {
         record.cancelled = true

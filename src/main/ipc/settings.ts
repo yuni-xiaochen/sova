@@ -266,12 +266,26 @@ export async function openSettings(
     return secrets.reconcile(value)
   }
 
-  async function prepareRead() {
+  async function prepareRead(): Promise<boolean> {
+    const requiredVerification = verifyDisk
     if (disk.kind === 'unreadable' || verifyDisk) {
-      if (await recoverDisk(true)) await reconcileCurrentDisk()
-      return
+      if (!(await recoverDisk(true))) return false
+      let reconciled = false
+      try {
+        reconciled = await reconcileCurrentDisk()
+      } catch (error) {
+        if (requiredVerification) verifyDisk = true
+        throw error
+      }
+      if (requiredVerification && !reconciled) {
+        // Finalizing a staged secret commit failed and cannot be confirmed: fail closed.
+        verifyDisk = true
+        return false
+      }
+      return true
     }
     await reconcileCurrentDisk()
+    return true
   }
 
   if (disk.kind !== 'unreadable') {
@@ -428,9 +442,16 @@ export async function openSettings(
     getActiveProviderAccess(): Promise<ProviderAccessSnapshot> {
       return enqueue(async () => {
         try {
-          await prepareRead()
+          const consistent = await prepareRead()
           const active = current.activeProvider
-          const secretIds = new Set(await secrets.list())
+          if (!consistent && active !== 'fake-agent') {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Provider credentials are not verified',
+            })
+          }
+          const secretIds =
+            active === 'fake-agent' ? new Set<string>() : new Set(await secrets.list())
           let apiKey: string | undefined
           if (active !== 'fake-agent') {
             const encrypted = await secrets.get(active)

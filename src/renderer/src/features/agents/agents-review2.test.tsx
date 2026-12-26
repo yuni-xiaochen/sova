@@ -1,0 +1,489 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  AgentStreamPushEvent,
+  AppSettings,
+  ModelProviderPresetId,
+  StudyDocument,
+} from '../../../../shared/index.ts'
+import { useShell } from '../shell/store.ts'
+import { AgentChatPanel } from './AgentChatPanel.tsx'
+import { CardDraftCard } from './CardDraftCard.tsx'
+import { normalizeDisplayMath } from './MarkdownContent.tsx'
+import { ModelSettingsDialog } from './ModelSettingsDialog.tsx'
+import { flushPendingDeltas, useAgentStore } from './store.ts'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const documentFixture: StudyDocument = {
+  id: 'doc',
+  spaceId: 'space',
+  title: '代数讲义',
+  kind: 'pdf',
+  filePath: 'C:/docs/algebra.pdf',
+  contentHash: 'hash',
+  pageCount: 8,
+  lastReadPage: 2,
+  tags: [],
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+}
+
+function makeSettings(
+  overrides: Partial<AppSettings> = {},
+  providerOverrides: Partial<Record<ModelProviderPresetId, Partial<AppSettings['providers'][ModelProviderPresetId]>>> = {},
+): AppSettings {
+  const preset = (id: ModelProviderPresetId, label: string) => ({
+    id,
+    label,
+    baseUrl: '',
+    model: '',
+    hasApiKey: false,
+    ...(providerOverrides[id] ?? {}),
+  })
+  return {
+    theme: 'system',
+    activeProvider: 'fake-agent',
+    providers: {
+      'openai-compatible': preset('openai-compatible', 'OpenAI 兼容'),
+      deepseek: preset('deepseek', 'DeepSeek'),
+      'fake-agent': preset('fake-agent', '本地演示'),
+    },
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+interface ApiOptions {
+  settings?: () => AppSettings
+  invokeImpl?: (channel: string, request: unknown) => unknown
+}
+
+function installApi(options: ApiOptions = {}) {
+  const listeners: Array<(payload: AgentStreamPushEvent) => void> = []
+  const unsubscribe = vi.fn()
+  const settings = options.settings ?? (() => makeSettings())
+  const invoke = vi.fn(async (channel: string, request?: unknown) => {
+    if (options.invokeImpl) {
+      const custom = await options.invokeImpl(channel, request)
+      if (custom !== undefined) return custom
+    }
+    if (channel === 'settings.get') return { ok: true, data: settings() }
+    if (channel === 'agent.startTurn') {
+      const input = request as { sessionId: string; turnId: string }
+      return { ok: true, data: { sessionId: input.sessionId, turnId: input.turnId } }
+    }
+    if (channel === 'agent.cancelTurn') {
+      const input = request as { turnId: string }
+      return { ok: true, data: { turnId: input.turnId, cancelled: true } }
+    }
+    return { ok: true, data: null }
+  })
+  const on = vi.fn((_channel: string, listener: (payload: AgentStreamPushEvent) => void) => {
+    listeners.push(listener)
+    return () => {
+      unsubscribe()
+      const index = listeners.indexOf(listener)
+      if (index >= 0) listeners.splice(index, 1)
+    }
+  })
+  vi.stubGlobal('sova', { invoke, on })
+  return {
+    invoke,
+    on,
+    unsubscribe,
+    listeners,
+    emit(payload: AgentStreamPushEvent) {
+      for (const listener of [...listeners]) listener(payload)
+    },
+  }
+}
+
+let frames: Map<number, FrameRequestCallback>
+let nextFrameId: number
+function runFrames() {
+  act(() => {
+    const pending = [...frames.entries()]
+    frames.clear()
+    for (const [, callback] of pending) callback(0)
+  })
+}
+
+beforeEach(() => {
+  frames = new Map()
+  nextFrameId = 1
+  Object.defineProperty(window, 'requestAnimationFrame', {
+    writable: true,
+    configurable: true,
+    value: vi.fn((callback: FrameRequestCallback) => {
+      const id = nextFrameId++
+      frames.set(id, callback)
+      return id
+    }),
+  })
+  Object.defineProperty(window, 'cancelAnimationFrame', {
+    writable: true,
+    configurable: true,
+    value: vi.fn((id: number) => frames.delete(id)),
+  })
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  useShell.setState(useShell.getInitialState(), true)
+  useAgentStore.setState(useAgentStore.getInitialState(), true)
+  flushPendingDeltas()
+  frames.clear()
+})
+
+afterEach(() => {
+  cleanup()
+  flushPendingDeltas()
+  useShell.setState(useShell.getInitialState(), true)
+  useAgentStore.setState(useAgentStore.getInitialState(), true)
+  window.localStorage.clear()
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function flushPromises() {
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
+async function renderPanel() {
+  useShell.setState({
+    documents: [documentFixture],
+    documentId: 'doc',
+    spaceId: 'space',
+    status: 'ready',
+    tab: 'tutor',
+    selectionVersion: 0,
+    mutationVersion: 0,
+  })
+  const utils = render(<AgentChatPanel />)
+  await flushPromises()
+  return utils
+}
+
+function lastStartRequest(api: ReturnType<typeof installApi>) {
+  return api.invoke.mock.calls.filter(([channel]) => channel === 'agent.startTurn').at(-1)![1] as {
+    sessionId: string
+    turnId: string
+    role: string
+    prompt: string
+  }
+}
+
+describe('ModelSettingsDialog clear-key isolation', () => {
+  it('clearing one provider key never overwrites another provider unsaved draft or key', async () => {
+    const secret = 'sk-openai-new-key'
+    let settings = makeSettings(
+      { activeProvider: 'openai-compatible' },
+      {
+        deepseek: { hasApiKey: true },
+        'openai-compatible': { baseUrl: 'http://old.example/v1', model: 'old-model' },
+      },
+    )
+    const updates: unknown[] = []
+    installApi({
+      settings: () => settings,
+      invokeImpl: (channel, request) => {
+        if (channel !== 'settings.update') return undefined
+        const input = request as {
+          activeProvider?: ModelProviderPresetId
+          providers?: Record<string, Record<string, unknown>>
+        }
+        updates.push(input)
+        const providerId = (input.activeProvider ??
+          Object.keys(input.providers ?? {})[0] ??
+          settings.activeProvider) as ModelProviderPresetId
+        const patch = input.providers?.[providerId] ?? {}
+        const next = structuredClone(settings)
+        if (input.activeProvider) next.activeProvider = input.activeProvider
+        if (patch.apiKey === null) next.providers[providerId].hasApiKey = false
+        else if (typeof patch.apiKey === 'string') next.providers[providerId].hasApiKey = true
+        if (typeof patch.baseUrl === 'string') next.providers[providerId].baseUrl = patch.baseUrl
+        if (typeof patch.model === 'string') next.providers[providerId].model = patch.model
+        settings = next
+        return { ok: true, data: next }
+      },
+    })
+    useShell.setState({ settingsOpen: true })
+    render(<ModelSettingsDialog />)
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: /OpenAI 兼容/ })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存设置' })).not.toBeDisabled())
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'http://edited.example/v1' },
+    })
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: secret } })
+
+    fireEvent.click(screen.getByRole('radio', { name: /DeepSeek/ }))
+    await waitFor(() => expect(screen.getByTestId('api-key-status')).toHaveTextContent('已配置'))
+    fireEvent.click(screen.getByRole('button', { name: '清除密钥 (null)' }))
+    await waitFor(() =>
+      expect(updates).toContainEqual({ providers: { deepseek: { apiKey: null } } }),
+    )
+    await waitFor(() => expect(screen.getByTestId('api-key-status')).toHaveTextContent('未配置'))
+
+    fireEvent.click(screen.getByRole('radio', { name: /OpenAI 兼容/ }))
+    expect(screen.getByLabelText('Base URL')).toHaveValue('http://edited.example/v1')
+    expect(screen.getByLabelText('API Key')).toHaveValue(secret)
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() =>
+      expect(updates.at(-1)).toEqual({
+        activeProvider: 'openai-compatible',
+        providers: {
+          'openai-compatible': {
+            baseUrl: 'http://edited.example/v1',
+            model: 'old-model',
+            apiKey: secret,
+          },
+        },
+      }),
+    )
+  })
+})
+
+describe('Renderer session and subscription hardening', () => {
+  it('uses UUID session ids and surfaces a notice when clearing old history fails', async () => {
+    const api = installApi({
+      invokeImpl: (channel) => {
+        if (channel === 'agent.cancelTurn') {
+          return { ok: false, error: { code: 'STORAGE_ERROR', message: 'cleanup failed' } }
+        }
+        return undefined
+      },
+    })
+    await renderPanel()
+    fireEvent.click(screen.getByText('我该如何阅读这一页？'))
+    await waitFor(() => expect(lastStartRequest(api)).toBeTruthy())
+    const first = lastStartRequest(api)
+    expect(first.sessionId).toMatch(UUID_RE)
+    fireEvent.click(screen.getByRole('button', { name: '清空会话' }))
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'agent.cancelTurn',
+        expect.objectContaining({ sessionId: first.sessionId, clearSession: true }),
+      ),
+    )
+    expect(
+      await screen.findByText('旧会话服务端清理失败，已切换到新会话。'),
+    ).toBeVisible()
+    expect(document.querySelectorAll('.agent-message')).toHaveLength(0)
+    fireEvent.click(screen.getByText('我该如何阅读这一页？'))
+    await waitFor(() =>
+      expect(
+        api.invoke.mock.calls.filter(([channel]) => channel === 'agent.startTurn'),
+      ).toHaveLength(2),
+    )
+    const second = lastStartRequest(api)
+    expect(second.sessionId).toMatch(UUID_RE)
+    expect(second.sessionId).not.toBe(first.sessionId)
+  })
+
+  it('shares a single stream subscription across panels and releases on final unmount', async () => {
+    const api = installApi()
+    useShell.setState({
+      documents: [documentFixture],
+      documentId: 'doc',
+      spaceId: 'space',
+      status: 'ready',
+      tab: 'tutor',
+    })
+    const first = render(<AgentChatPanel />)
+    const second = render(<AgentChatPanel />)
+    await flushPromises()
+    expect(api.on).toHaveBeenCalledTimes(1)
+    expect(api.listeners).toHaveLength(1)
+    fireEvent.click(screen.getAllByText('我该如何阅读这一页？')[0]!)
+    await waitFor(() => expect(lastStartRequest(api)).toBeTruthy())
+    const request = lastStartRequest(api)
+    act(() => {
+      api.emit({
+        sessionId: request.sessionId,
+        event: { type: 'turn.started', turnId: request.turnId, role: 'tutor', startedAt: '' },
+      })
+      api.emit({
+        sessionId: request.sessionId,
+        event: { type: 'delta.text', turnId: request.turnId, text: '单次增量' },
+      })
+    })
+    runFrames()
+    expect(useAgentStore.getState().sessions.doc?.messages.at(-1)?.text).toBe('单次增量')
+    first.unmount()
+    expect(api.listeners).toHaveLength(1)
+    expect(api.unsubscribe).not.toHaveBeenCalled()
+    second.unmount()
+    expect(api.listeners).toHaveLength(0)
+    expect(api.unsubscribe).toHaveBeenCalledOnce()
+  })
+
+  it('settles a running turn when cancel returns cancelled:false, including real unmount', async () => {
+    const api = installApi({
+      invokeImpl: (channel, request) => {
+        if (channel === 'agent.cancelTurn') {
+          const input = request as { turnId: string }
+          return { ok: true, data: { turnId: input.turnId, cancelled: false } }
+        }
+        return undefined
+      },
+    })
+    await renderPanel()
+    fireEvent.click(screen.getByText('我该如何阅读这一页？'))
+    await waitFor(() => expect(lastStartRequest(api)).toBeTruthy())
+    expect(useAgentStore.getState().sessions.doc?.running).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
+    await waitFor(() => expect(useAgentStore.getState().sessions.doc?.running).toBe(false))
+    const session = useAgentStore.getState().sessions.doc!
+    expect(session.activeTurn).toBeUndefined()
+    expect(session.messages.at(-1)).toMatchObject({ pending: false, cancelled: true })
+    expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument()
+
+    // Real unmount cleanup also settles even when the host answers cancelled:false.
+    cleanup()
+    useAgentStore.setState(useAgentStore.getInitialState(), true)
+    await renderPanel()
+    fireEvent.click(screen.getByText('我该如何阅读这一页？'))
+    await waitFor(() =>
+      expect(
+        api.invoke.mock.calls.filter(([channel]) => channel === 'agent.startTurn'),
+      ).toHaveLength(2),
+    )
+    expect(useAgentStore.getState().sessions.doc?.running).toBe(true)
+    cleanup()
+    await waitFor(() => expect(useAgentStore.getState().sessions.doc?.running).toBe(false), {
+      timeout: 1500,
+    })
+    expect(useAgentStore.getState().sessions.doc?.activeTurn).toBeUndefined()
+    expect(useAgentStore.getState().sessions.doc?.messages.at(-1)).toMatchObject({
+      pending: false,
+      cancelled: true,
+    })
+  })
+})
+
+describe('Display math normalization hardening', () => {
+  it('normalizes CRLF, protects multiline inline code, mixed indentation and nested list fences', () => {
+    const crlf = normalizeDisplayMath('第一行\r\n$$x+y$$\r\n第三行')
+    expect(crlf).not.toContain('\r')
+    expect(crlf).toContain('第一行\n$$\nx+y\n$$\n第三行')
+
+    const inlineSpan = '段落 `跨行代码\n$$notmath$$\n代码结束`\n\n$$after$$'
+    const normalizedSpan = normalizeDisplayMath(inlineSpan)
+    expect(normalizedSpan).toContain('段落 `跨行代码\n$$notmath$$\n代码结束`')
+    expect(normalizedSpan).toContain('$$\nafter\n$$')
+
+    const resetSpan = '`未闭合\n\n$$reset$$'
+    expect(normalizeDisplayMath(resetSpan)).toContain('$$\nreset\n$$')
+
+    expect(normalizeDisplayMath('    $$four$$')).toBe('    $$four$$')
+    expect(normalizeDisplayMath('\t$$tab$$')).toBe('\t$$tab$$')
+    expect(normalizeDisplayMath(' \t$$mixed$$')).toBe(' \t$$mixed$$')
+    expect(normalizeDisplayMath('   $$three$$')).toBe('   $$\nthree\n   $$')
+
+    const listFence = '- 说明\n  ```tex\n  $$inlist$$\n  ```\n\n$$after$$'
+    const normalizedList = normalizeDisplayMath(listFence)
+    expect(normalizedList).toContain('  ```tex\n  $$inlist$$\n  ```')
+    expect(normalizedList).toContain('$$\nafter\n$$')
+
+    const nestedListFence = '  - ```js\n    $$nested$$\n    ```\n\n$$after$$'
+    const normalizedNested = normalizeDisplayMath(nestedListFence)
+    expect(normalizedNested).toContain('  - ```js\n    $$nested$$\n    ```')
+    expect(normalizedNested).toContain('$$\nafter\n$$')
+
+    const quoteFence = '> ```\n> $$quoted$$\n> ```\n\n$$after$$'
+    const normalizedQuote = normalizeDisplayMath(quoteFence)
+    expect(normalizedQuote).toContain('> ```\n> $$quoted$$\n> ```')
+    expect(normalizedQuote).toContain('$$\nafter\n$$')
+
+    expect(normalizeDisplayMath('> $$q$$')).toBe('> $$\n> q\n> $$')
+    expect(normalizeDisplayMath('- $$m$$')).toBe('- $$\n  m\n  $$')
+
+    const unclosed = '- ```\n  $$unclosed$$'
+    expect(normalizeDisplayMath(unclosed)).toBe(unclosed)
+  })
+})
+
+describe('CardDraftCard geometry guard', () => {
+  it('drops stale source geometry when the quote was redacted or inconsistent', () => {
+    useShell.setState({
+      documents: [documentFixture],
+      documentId: 'doc',
+      spaceId: 'space',
+      status: 'ready',
+    })
+    const rects = [{ x: 0.1, y: 0.2, width: 0.3, height: 0.4 }]
+    const { rerender } = render(
+      <CardDraftCard
+        status="idle"
+        onSave={() => {}}
+        draft={{
+          title: '卡片',
+          body: '正文',
+          tags: [],
+          source: {
+            documentId: 'doc',
+            documentTitle: '代数讲义',
+            page: 3,
+            exactQuote: '原句 [redacted]',
+            quote: '原句 [redacted]',
+            prefix: '前',
+            startOffset: 1,
+            rects,
+          },
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '查看来源 代数讲义 第 3 页' }))
+    expect(useShell.getState().pendingJump?.target.anchor.rects).toBeUndefined()
+    expect(useShell.getState().pendingJump?.target.anchor.prefix).toBeUndefined()
+    expect(useShell.getState().pendingJump?.target.anchor.startOffset).toBeUndefined()
+    expect(useShell.getState().pendingJump?.rects).toBeUndefined()
+    const firstId = useShell.getState().pendingJump?.id
+    act(() => {
+      if (firstId) useShell.getState().clearPendingJump(firstId)
+    })
+
+    rerender(
+      <CardDraftCard
+        status="idle"
+        onSave={() => {}}
+        draft={{
+          title: '卡片',
+          body: '正文',
+          tags: [],
+          source: {
+            documentId: 'doc',
+            documentTitle: '代数讲义',
+            page: 3,
+            exactQuote: '原句',
+            quote: '原句',
+            prefix: '前',
+            startOffset: 1,
+            rects,
+          },
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '查看来源 代数讲义 第 3 页' }))
+    expect(useShell.getState().pendingJump?.target.anchor.rects).toEqual(rects)
+    expect(useShell.getState().pendingJump?.target.anchor.prefix).toBe('前')
+    expect(useShell.getState().pendingJump?.rects).toEqual(rects)
+  })
+})

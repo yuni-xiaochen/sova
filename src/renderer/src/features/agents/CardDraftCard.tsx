@@ -10,16 +10,31 @@ interface CardDraftCardProps {
   onSave: () => void
 }
 
+function sourceGeometry(source: CardSourceRef) {
+  const quote = source.exactQuote ?? source.quote ?? ''
+  const quotesConsistent =
+    source.exactQuote === undefined ||
+    source.quote === undefined ||
+    source.exactQuote === source.quote
+  const geometryAllowed = quotesConsistent && !quote.includes('[redacted]')
+  return { quote, geometryAllowed }
+}
+
 function sourceAnchor(source: CardSourceRef): DocumentAnchor {
+  const { quote, geometryAllowed } = sourceGeometry(source)
   return {
     documentId: source.documentId,
     page: source.page,
-    exactQuote: source.exactQuote ?? source.quote ?? '',
-    prefix: source.prefix,
-    suffix: source.suffix,
-    startOffset: source.startOffset,
-    endOffset: source.endOffset,
-    rects: source.rects,
+    exactQuote: quote,
+    ...(geometryAllowed
+      ? {
+          prefix: source.prefix,
+          suffix: source.suffix,
+          startOffset: source.startOffset,
+          endOffset: source.endOffset,
+          rects: source.rects,
+        }
+      : {}),
   }
 }
 
@@ -61,16 +76,17 @@ export function CardDraftCard({ draft, status, onSave }: CardDraftCardProps) {
               className="badge text-accent tabular-nums"
               aria-label={`查看来源 ${source.documentTitle} 第 ${source.page} 页`}
               title={`${source.documentTitle} P.${source.page}`}
-              onClick={() =>
+              onClick={() => {
+                const { geometryAllowed } = sourceGeometry(source)
                 void jump(
                   {
                     label: `${source.documentTitle} P.${source.page}`,
                     anchor: sourceAnchor(source),
                   },
-                  source.highlightId,
-                  source.rects,
+                  geometryAllowed ? source.highlightId : undefined,
+                  geometryAllowed ? source.rects : undefined,
                 )
-              }
+              }}
             >
               P.{source.page}
             </Button>

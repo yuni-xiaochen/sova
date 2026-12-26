@@ -6,25 +6,20 @@ import type { ModelProviderConfig, ModelProviderPresetId } from '../shared/ipc.t
 import {
   createEventMapper,
   type AgentEventMapper,
-  type MapperCustomEvent,
   type MapperSdkEvent,
 } from './event-mapper.ts'
 import { createVerifiedStreamFn } from './openai-stream.ts'
-import {
-  ProviderConfigurationError,
-  createPiModel,
-  resolveProviderRoute,
-  sanitizeErrorMessage,
-} from './providers.ts'
+import { ProviderConfigurationError, createPiModel, resolveProviderRoute, sanitizeErrorMessage } from './providers.ts'
 import {
   createStreamSecretRedactor,
   redactSecretText,
-  redactSecretValue,
   type StreamSecretRedactor,
 } from './redaction.ts'
-import { getAgentRole } from './roles.ts'
+import { getAgentRole, isAgentToolName } from './roles.ts'
+import { sanitizeCustomEvent, sanitizeHistoryMessages } from './sanitize.ts'
 import {
   createRoleTools,
+  sanitizeToolArguments,
   type AgentToolPdfOptions,
   type AgentToolStorage,
 } from './tools.ts'
@@ -164,24 +159,11 @@ function mapAgentEvent(
         ? { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta } }
         : { type: 'message_update' }
     }
-    if (inner.type === 'text_end') {
-      const flushed = redactors.text.flush()
-      return flushed
-        ? { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: flushed } }
-        : { type: 'message_update' }
-    }
-    if (inner.type === 'thinking_end') {
-      const flushed = redactors.thinking.flush()
-      return flushed
-        ? {
-            type: 'message_update',
-            assistantMessageEvent: { type: 'thinking_delta', delta: flushed },
-          }
-        : { type: 'message_update' }
+    if (inner.type === 'text_end' || inner.type === 'thinking_end') {
+      // Keep the cross-chunk secret buffer alive across tool rounds within this turn.
+      return { type: 'message_update' }
     }
     if (inner.type === 'toolcall_delta') {
-      // Cross-chunk detection for secrets echoed inside tool arguments; final arguments are
-      // also sanitized before execution and before entering session history.
       redactors.tool.push(inner.delta)
       return { type: 'message_update' }
     }
@@ -192,10 +174,20 @@ function mapAgentEvent(
     return { type: 'message_update' }
   }
   if (event.type === 'tool_execution_start') {
-    return { ...event, args: redactSecretValue(event.args, secret) }
+    const toolName = isAgentToolName(event.toolName) ? event.toolName : 'unknown_tool'
+    return {
+      ...event,
+      toolName,
+      args: sanitizeToolArguments(toolName, event.args, (text) => redactSecretText(text, secret)),
+    }
   }
   if (event.type === 'tool_execution_end') {
-    return { ...event, result: redactSecretValue(event.result, secret) }
+    return {
+      type: 'tool_execution_end',
+      toolCallId: event.toolCallId,
+      toolName: isAgentToolName(event.toolName) ? event.toolName : 'unknown_tool',
+      isError: event.isError,
+    }
   }
   return event as unknown as MapperSdkEvent
 }
@@ -207,6 +199,7 @@ function mapAgentEvent(
 export class PiAgentProvider implements AgentProvider {
   readonly id = 'pi-agent'
   private readonly sessions = new Map<string, SessionMemory>()
+  private readonly sessionDocuments = new Map<string, string | null>()
   private readonly activeControllers = new Set<AbortController>()
   private readonly maxHistoryTurns: number
   private readonly maxSessions: number
@@ -222,19 +215,28 @@ export class PiAgentProvider implements AgentProvider {
 
   clearSession(sessionId: string) {
     this.sessions.delete(sessionId)
+    this.sessionDocuments.delete(sessionId)
   }
 
   clearDocumentSessions(documentIds: string[]) {
     const ids = new Set(documentIds)
+    for (const [sessionId, documentId] of [...this.sessionDocuments]) {
+      if (ids.has(sessionId) || (documentId !== null && ids.has(documentId))) {
+        this.sessionDocuments.delete(sessionId)
+        this.sessions.delete(sessionId)
+      }
+    }
     for (const [sessionId, memory] of [...this.sessions]) {
       if (ids.has(sessionId) || (memory.documentId !== undefined && ids.has(memory.documentId))) {
         this.sessions.delete(sessionId)
+        this.sessionDocuments.delete(sessionId)
       }
     }
   }
 
   clearAll() {
     this.sessions.clear()
+    this.sessionDocuments.clear()
   }
 
   dispose() {
@@ -243,6 +245,7 @@ export class PiAgentProvider implements AgentProvider {
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
     this.sessions.clear()
+    this.sessionDocuments.clear()
   }
 
   private readHistory(sessionId: string): Message[] {
@@ -250,18 +253,20 @@ export class PiAgentProvider implements AgentProvider {
     return memory ? cloneMessages(memory.messages) : []
   }
 
+  private bindSessionDocument(sessionId: string, documentId: string | null) {
+    if (this.sessionDocuments.has(sessionId)) return
+    this.sessionDocuments.set(sessionId, documentId)
+    while (this.sessionDocuments.size > this.maxSessions) {
+      const oldest = this.sessionDocuments.keys().next().value
+      if (oldest === undefined) break
+      this.sessionDocuments.delete(oldest)
+    }
+  }
+
   private rememberDocument(sessionId: string, documentId: string | undefined) {
     if (!documentId) return
     const existing = this.sessions.get(sessionId)
     if (existing) existing.documentId = documentId
-  }
-
-  /** A fresh conversation (e.g. after "clear") for the same document releases older memory. */
-  private releaseStaleDocumentSessions(sessionId: string, documentId: string | undefined) {
-    if (!documentId) return
-    for (const [key, memory] of [...this.sessions]) {
-      if (key !== sessionId && memory.documentId === documentId) this.sessions.delete(key)
-    }
   }
 
   private appendHistory(sessionId: string, documentId: string | undefined, messages: Message[]) {
@@ -302,12 +307,15 @@ export class PiAgentProvider implements AgentProvider {
     const push = (events: AgentStreamEvent[]) => {
       for (const event of events) queue.push(event)
     }
-    const emit = (event: MapperCustomEvent) => push(mapper.emit(redactSecretValue(event, secret)))
+    const emit = (
+      event: Extract<AgentStreamEvent, { type: 'citation.added' | 'card.suggested' }>,
+    ) => push(mapper.emit(sanitizeCustomEvent(event, secret)))
     const forwardAbort = () => controller.abort(outerSignal?.reason)
     if (outerSignal?.aborted) forwardAbort()
     else outerSignal?.addEventListener('abort', forwardAbort, { once: true })
 
     const run = (async () => {
+      let flushRedactors = () => {}
       try {
         push(mapper.open())
         if (this.disposed) throw new ProviderConfigurationError('模型服务已关闭')
@@ -316,6 +324,14 @@ export class PiAgentProvider implements AgentProvider {
           push(mapper.cancel())
           return
         }
+        const documentId = resolveAuthorizedDocumentId(request) ?? null
+        const boundDocument = this.sessionDocuments.get(request.sessionId)
+        if (boundDocument !== undefined && boundDocument !== documentId) {
+          failed = true
+          push(mapper.fail('CONFLICT', '会话已绑定到其他文档，请先清空会话后重试。'))
+          return
+        }
+        this.bindSessionDocument(request.sessionId, documentId)
         if (!options) throw new ProviderConfigurationError('模型服务配置缺失')
         const route = resolveProviderRoute(options.providerId, options.config)
         const model = createPiModel(route)
@@ -328,9 +344,7 @@ export class PiAgentProvider implements AgentProvider {
           return
         }
 
-        const documentId = resolveAuthorizedDocumentId(request)
-        this.releaseStaleDocumentSessions(request.sessionId, documentId)
-        this.rememberDocument(request.sessionId, documentId)
+        this.rememberDocument(request.sessionId, documentId ?? undefined)
         const history = this.readHistory(request.sessionId)
         const redactText = (text: string) => redactSecretText(text, apiKey)
         const tools: AgentTool<any, any>[] = createRoleTools({
@@ -356,14 +370,14 @@ export class PiAgentProvider implements AgentProvider {
           },
           getApiKey: () => apiKey,
           streamFn: this.streamFn,
-          transformContext: async (messages) => redactSecretValue(messages, apiKey),
+          transformContext: async (messages) => sanitizeHistoryMessages(messages, apiKey),
           sessionId: request.sessionId,
         })
         const onAbort = () => agent.abort()
         agentAbort = onAbort
         if (controller.signal.aborted) agent.abort()
         else controller.signal.addEventListener('abort', onAbort, { once: true })
-        const flushRedactors = () => {
+        flushRedactors = () => {
           const textRest = redactors.text.flush()
           if (textRest) {
             push(
@@ -386,9 +400,10 @@ export class PiAgentProvider implements AgentProvider {
         }
         const unsubscribe = agent.subscribe((event: AgentEvent) => {
           if (
-            event.type === 'message_end' ||
-            event.type === 'turn_end' ||
-            event.type === 'agent_end'
+            event.type === 'agent_end' ||
+            (event.type === 'turn_end' &&
+              event.message.role === 'assistant' &&
+              (event.message.stopReason === 'error' || event.message.stopReason === 'aborted'))
           ) {
             flushRedactors()
           }
@@ -399,13 +414,14 @@ export class PiAgentProvider implements AgentProvider {
           await agent.waitForIdle()
         } catch (error) {
           failed = true
+          flushRedactors()
           push(mapper.fail('PROVIDER_ERROR', sanitizeErrorMessage(error, apiKey)))
         } finally {
-          flushRedactors()
           unsubscribe()
           controller.signal.removeEventListener('abort', onAbort)
           agentAbort = undefined
         }
+        if (!mapper.isTerminal) flushRedactors()
 
         const newMessages = agent.state.messages.slice(history.length)
         const errored = newMessages.some(
@@ -436,12 +452,13 @@ export class PiAgentProvider implements AgentProvider {
         if (!failed && mapper.outcome === 'completed') {
           this.appendHistory(
             request.sessionId,
-            documentId,
-            redactSecretValue(newMessages, apiKey),
+            documentId ?? undefined,
+            sanitizeHistoryMessages(newMessages, apiKey),
           )
         }
       } catch (error) {
         failed = true
+        flushRedactors()
         push(mapper.fail('PROVIDER_ERROR', sanitizeErrorMessage(error, secret)))
       } finally {
         finished = true

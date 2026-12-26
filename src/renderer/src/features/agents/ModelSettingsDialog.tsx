@@ -176,10 +176,22 @@ export function ModelSettingsDialog() {
       })
       if (requestIdRef.current !== requestId) return
       if (!response.ok) throw new Error(response.error?.message || '保存设置失败')
-      if (response.data?.providers) {
-        setDrafts(draftsFromSettings(response.data))
-        setSelected(response.data.activeProvider ?? selected)
-      }
+      const savedProvider = response.data?.providers?.[selected]
+      setDrafts((current) => {
+        if (!current) return current
+        return {
+          ...current,
+          [selected]: savedProvider
+            ? {
+                label: savedProvider.label?.trim() || current[selected].label,
+                baseUrl: savedProvider.baseUrl ?? current[selected].baseUrl,
+                model: savedProvider.model ?? current[selected].model,
+                hasApiKey: savedProvider.hasApiKey === true,
+              }
+            : { ...current[selected], hasApiKey: current[selected].hasApiKey || Boolean(key) }
+        }
+      })
+      if (response.data?.activeProvider) setSelected(response.data.activeProvider)
       setApiKeys(emptyApiKeys())
       await useAgentStore.getState().loadProvider()
       if (requestIdRef.current === requestId) setSettingsOpen(false)
@@ -204,7 +216,19 @@ export function ModelSettingsDialog() {
       })
       if (requestIdRef.current !== requestId) return
       if (!response.ok) throw new Error(response.error?.message || '清除密钥失败')
-      if (response.data?.providers) setDrafts(draftsFromSettings(response.data))
+      // Only update the cleared provider's key status; never overwrite unsaved
+      // drafts or key inputs belonging to other providers.
+      const clearedProvider = response.data?.providers?.[providerId]
+      setDrafts((current) => {
+        if (!current) return current
+        return {
+          ...current,
+          [providerId]: {
+            ...current[providerId],
+            hasApiKey: clearedProvider ? clearedProvider.hasApiKey === true : false,
+          },
+        }
+      })
       setApiKeys((current) => ({ ...current, [providerId]: '' }))
       await useAgentStore.getState().loadProvider()
     } catch (caught) {

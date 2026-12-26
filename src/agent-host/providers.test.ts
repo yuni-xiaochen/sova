@@ -83,6 +83,9 @@ describe('provider routing and defaults', () => {
       'https://user:pass@example.com/v1',
       'https://example.com/v1?api_key=1',
       'https://example.com/v1#hash',
+      'https://example.com/v1?',
+      'https://example.com/v1#',
+      'https://example.com/v1?#',
       'https://example.com/v1 extra',
     ]) {
       expect(() => validateBaseUrl(bad), bad).toThrow(ProviderConfigurationError)
@@ -135,6 +138,25 @@ describe('sanitizeErrorMessage', () => {
     expect(clean).not.toContain('/file.pdf')
     expect(clean).not.toContain('sk-proj-abc.def/ghi+jkl==')
     expect(clean).not.toContain('sk-ant-api03-abc_def.ghi:jkl')
+    expect(clean).toContain('[path]')
+    expect(clean).toContain('[redacted]')
+    expect(clean).toContain('https://api.deepseek.com/chat/completions')
+    expect(clean).toContain('ok')
+  })
+
+  it('redacts spaced no-extension absolute paths and colon-suffixed token tails', () => {
+    const raw = [
+      'C:\\Users\\Alice Smith\\secret folder failed',
+      '/Users/alice/my dir unreadable',
+      'sk-proj-abc:def/ghi== rejected',
+      'url https://api.deepseek.com/chat/completions ok',
+    ].join(' | ')
+    const clean = sanitizeErrorMessage(new Error(raw))
+    expect(clean).not.toContain('Alice Smith')
+    expect(clean).not.toContain('secret folder')
+    expect(clean).not.toContain('/Users/alice')
+    expect(clean).not.toContain('my dir')
+    expect(clean).not.toContain('sk-proj-abc:def/ghi==')
     expect(clean).toContain('[path]')
     expect(clean).toContain('[redacted]')
     expect(clean).toContain('https://api.deepseek.com/chat/completions')

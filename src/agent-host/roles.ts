@@ -2,6 +2,16 @@ import type { AgentRoleId, AgentRoleSpec } from '../shared/agent.ts'
 
 export type AgentToolName = 'read_document_context' | 'create_knowledge_card' | 'search_cards'
 
+export const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
+  'read_document_context',
+  'create_knowledge_card',
+  'search_cards',
+]
+
+export function isAgentToolName(value: unknown): value is AgentToolName {
+  return typeof value === 'string' && (AGENT_TOOL_NAMES as readonly string[]).includes(value)
+}
+
 export interface AgentRoleDefinition extends AgentRoleSpec {
   systemPrompt: string
   tools: readonly AgentToolName[]

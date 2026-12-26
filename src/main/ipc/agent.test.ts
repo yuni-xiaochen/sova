@@ -522,6 +522,70 @@ describe('agent turn lifecycle over AgentHost', () => {
     ).toEqual({ turnId: streamIds.turnId, cancelled: false })
   })
 
+  it('binds each sessionId to its first document and clears the binding on document deletion', async () => {
+    const { host, channel, clearDocumentSessions } = createHost()
+    const agent = createAgent(() => {}, host)
+    const view = sender()
+    const first = { sessionId: 'cross-session', turnId: 't1', documentId: 'doc-a' }
+    const starting = agent['agent.startTurn'](
+      { ...first, role: 'tutor', prompt: '问A' },
+      view as unknown as WebContents,
+    )
+    channel(first.sessionId, first.turnId)!.push(started(first.turnId))
+    await starting
+    channel(first.sessionId, first.turnId)!.push({
+      type: 'turn.completed',
+      turnId: first.turnId,
+      completedAt: new Date().toISOString(),
+    })
+    await flush()
+
+    await expect(
+      agent['agent.startTurn'](
+        { sessionId: 'cross-session', turnId: 't2', role: 'tutor', prompt: '问B', documentId: 'doc-b' },
+        view as unknown as WebContents,
+      ),
+    ).rejects.toMatchObject({ error: { code: 'CONFLICT' } })
+
+    agent.cancelDocumentTurns(['doc-a'])
+    expect(clearDocumentSessions).toHaveBeenCalledWith(['doc-a'])
+    const rebound = { sessionId: 'cross-session', turnId: 't3', documentId: 'doc-b' }
+    const startingRebound = agent['agent.startTurn'](
+      { ...rebound, role: 'tutor', prompt: '问B' },
+      view as unknown as WebContents,
+    )
+    channel(rebound.sessionId, rebound.turnId)!.push(started(rebound.turnId))
+    await expect(startingRebound).resolves.toEqual({
+      sessionId: rebound.sessionId,
+      turnId: rebound.turnId,
+    })
+
+    // Clearing a session via cancelTurn(clearSession) releases its binding.
+    agent.cancelDocumentTurns(['doc-b'])
+    const clearSession = vi.fn()
+    const host2 = { ...host, clearSession }
+    const agent2 = createAgent(() => {}, host2)
+    const view2 = sender()
+    const first2 = { sessionId: 'clear-bind', turnId: 'c1', documentId: 'doc-a' }
+    const starting2 = agent2['agent.startTurn'](
+      { ...first2, role: 'tutor', prompt: '问A' },
+      view2 as unknown as WebContents,
+    )
+    channel(first2.sessionId, first2.turnId)!.push(started(first2.turnId))
+    await starting2
+    await agent2['agent.cancelTurn'](
+      { sessionId: 'clear-bind', turnId: 'missing-turn', clearSession: true },
+      view2 as unknown as WebContents,
+    )
+    expect(clearSession).toHaveBeenCalledWith('clear-bind')
+    const starting3 = agent2['agent.startTurn'](
+      { sessionId: 'clear-bind', turnId: 'c2', role: 'tutor', prompt: '问B', documentId: 'doc-b' },
+      view2 as unknown as WebContents,
+    )
+    channel('clear-bind', 'c2')!.push(started('c2'))
+    await expect(starting3).resolves.toEqual({ sessionId: 'clear-bind', turnId: 'c2' })
+  })
+
   it('isolates events whose turnId does not match the active turn', async () => {
     const { host, channel } = createHost()
     const agent = createAgent(() => {}, host)

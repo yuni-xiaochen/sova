@@ -25,6 +25,7 @@ import { createElectronSecretCipher, createStorageSecretStore } from './storage/
 protocol.registerSchemesAsPrivileged([{ scheme: SOVA_PDF_SCHEME, privileges: SOVA_PDF_PRIVILEGES }])
 
 let win: BrowserWindow | undefined
+let quitStarted = false
 
 function backgroundColor() {
   return nativeTheme.shouldUseDarkColors ? __SOVA_BG_SIDEBAR_DARK__ : __SOVA_BG_SIDEBAR_LIGHT__
@@ -153,11 +154,13 @@ function manageQuit(
     })
   }
   app.on('before-quit', (event) => {
+    quitStarted = true
     if (closed) return
     event.preventDefault()
     if (!closing) finishQuit()
   })
   app.on('will-quit', (event) => {
+    quitStarted = true
     if (closed) return
     event.preventDefault()
     if (!closing) finishQuit()
@@ -165,6 +168,7 @@ function manageQuit(
 }
 
 async function start() {
+  if (quitStarted) return
   const userData = app.getPath('userData')
   const storage = createStorageClient({ dbPath: join(userData, 'sova.db') })
   const dev = import.meta.env.DEV && !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -186,6 +190,9 @@ async function start() {
     cipher,
     secrets: createStorageSecretStore(storage),
   })
+  // Quit may have completed while settings initialization was in flight; do not
+  // create providers, register IPC handlers, or open a window after teardown.
+  if (quitStarted) return
   activeSettings = settings
   agentHost = createAgentHost({ storage, settings })
   applyTheme(settings.getTheme())
@@ -199,6 +206,11 @@ async function start() {
     agentHost,
   )
   disposeAgentIpc = ipcLifecycle.dispose
+  if (quitStarted) {
+    disposeAgentIpc()
+    agentHost.dispose()
+    return
+  }
   installMenu(async (theme) => {
     try {
       await settings.update({ theme })
@@ -208,7 +220,7 @@ async function start() {
   })
   openWindow()
   app.on('activate', () => {
-    if (!win) openWindow()
+    if (!win && !quitStarted) openWindow()
   })
 }
 
@@ -226,6 +238,7 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(start)
     .catch(() => {
+      if (quitStarted) return
       dialog.showErrorBox('sova', '应用启动失败，请稍后重试')
       app.quit()
     })

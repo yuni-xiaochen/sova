@@ -44,6 +44,8 @@ function makeSettings(
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 const documentFixture: StudyDocument = {
   id: 'doc',
   spaceId: 'space',
@@ -281,12 +283,12 @@ describe('AgentChatPanel', () => {
     fireEvent.click(screen.getByText('我该如何阅读这一页？'))
     await waitFor(() => expect(lastStartRequest(api)).toBeTruthy())
     expect(lastStartRequest(api)).toMatchObject({
-      sessionId: 'doc',
       role: 'researcher',
       prompt: '我该如何阅读这一页？',
       documentId: 'doc',
       currentPage: 2,
     })
+    expect(lastStartRequest(api).sessionId).toMatch(UUID_RE)
     expect(useAgentStore.getState().sessions.doc?.role).toBe('researcher')
   })
 
@@ -307,7 +309,9 @@ describe('AgentChatPanel', () => {
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })
     await waitFor(() => expect(lastStartRequest(api)).toBeTruthy())
     const request = lastStartRequest(api)
-    expect(request).toMatchObject({ sessionId: 'doc', role: 'tutor', prompt: '解释梯度下降' })
+    const sessionId = request.sessionId
+    expect(sessionId).toMatch(UUID_RE)
+    expect(request).toMatchObject({ role: 'tutor', prompt: '解释梯度下降' })
     expect(screen.getByText('解释梯度下降')).toBeVisible()
     expect(screen.getByLabelText('正在生成')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '停止生成' })).toBeVisible()
@@ -316,19 +320,19 @@ describe('AgentChatPanel', () => {
     const unsubscribe = useAgentStore.subscribe(notifications)
     act(() => {
       api.emit({
-        sessionId: 'doc',
+        sessionId,
         event: { type: 'turn.started', turnId: request.turnId, role: 'tutor', startedAt: '' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId,
         event: { type: 'delta.thinking', turnId: request.turnId, text: '先分析' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId,
         event: { type: 'delta.text', turnId: request.turnId, text: '第一段' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId,
         event: { type: 'delta.text', turnId: request.turnId, text: '第二段' },
       })
     })
@@ -345,7 +349,7 @@ describe('AgentChatPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
     await waitFor(() =>
       expect(api.invoke).toHaveBeenCalledWith('agent.cancelTurn', {
-        sessionId: 'doc',
+        sessionId,
         turnId: request.turnId,
       }),
     )
@@ -354,7 +358,7 @@ describe('AgentChatPanel', () => {
 
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId,
         event: { type: 'delta.text', turnId: request.turnId, text: '迟到片段' },
       }),
     )
@@ -369,11 +373,11 @@ describe('AgentChatPanel', () => {
       ).toHaveLength(2),
     )
     const second = lastStartRequest(api)
-    expect(second.sessionId).toBe('doc')
+    expect(second.sessionId).toBe(sessionId)
     expect(second.turnId).not.toBe(request.turnId)
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId,
         event: { type: 'delta.text', turnId: second.turnId, text: '恢复后的回答' },
       }),
     )
@@ -381,7 +385,7 @@ describe('AgentChatPanel', () => {
     expect(screen.getByText('恢复后的回答')).toBeVisible()
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId,
         event: { type: 'turn.completed', turnId: second.turnId, completedAt: '' },
       }),
     )
@@ -397,7 +401,7 @@ describe('AgentChatPanel', () => {
     const first = lastStartRequest(api)
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId: first.sessionId,
         event: { type: 'turn.completed', turnId: first.turnId, completedAt: '' },
       }),
     )
@@ -406,9 +410,10 @@ describe('AgentChatPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空会话' }))
     await waitFor(() => expect(document.querySelectorAll('.agent-message').length).toBe(0))
     expect(screen.getByText('我该如何阅读这一页？')).toBeVisible()
+    expect(first.sessionId).toMatch(UUID_RE)
     expect(api.invoke).toHaveBeenCalledWith(
       'agent.cancelTurn',
-      expect.objectContaining({ sessionId: 'doc', clearSession: true }),
+      expect.objectContaining({ sessionId: first.sessionId, clearSession: true }),
     )
     fireEvent.click(screen.getByText('我该如何阅读这一页？'))
     await waitFor(() =>
@@ -417,10 +422,8 @@ describe('AgentChatPanel', () => {
       ).toHaveLength(2),
     )
     const nextSessionId = lastStartRequest(api).sessionId
-    expect(nextSessionId).not.toBe('doc')
-    expect(nextSessionId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-    )
+    expect(nextSessionId).not.toBe(first.sessionId)
+    expect(nextSessionId).toMatch(UUID_RE)
   })
 
   it('handles selection actions, tool pills, citation jumps and card drafts', async () => {
@@ -443,8 +446,9 @@ describe('AgentChatPanel', () => {
       })
     })
     await waitFor(() => expect(lastStartRequest(api)).toBeTruthy())
-    expect(lastStartRequest(api)).toMatchObject({
-      sessionId: 'doc',
+    const request = lastStartRequest(api)
+    expect(request.sessionId).toMatch(UUID_RE)
+    expect(request).toMatchObject({
       role: 'tutor',
       prompt: '推导公式',
       action: 'derive-formula',
@@ -454,7 +458,6 @@ describe('AgentChatPanel', () => {
       currentPage: 3,
     })
     expect(useShell.getState().pendingSelectionAction).toBeUndefined()
-    const request = lastStartRequest(api)
     expect(screen.getByText('线性映射')).toBeVisible()
     const contextChip = screen.getByRole('button', { name: 'P.3' })
     fireEvent.click(contextChip)
@@ -466,11 +469,11 @@ describe('AgentChatPanel', () => {
 
     act(() => {
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: { type: 'turn.started', turnId: request.turnId, role: 'tutor', startedAt: '' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: {
           type: 'tool.started',
           turnId: request.turnId,
@@ -486,7 +489,7 @@ describe('AgentChatPanel', () => {
 
     act(() => {
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: {
           type: 'tool.completed',
           turnId: request.turnId,
@@ -497,7 +500,7 @@ describe('AgentChatPanel', () => {
         },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: {
           type: 'citation.added',
           turnId: request.turnId,
@@ -516,7 +519,7 @@ describe('AgentChatPanel', () => {
 
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: {
           type: 'card.suggested',
           turnId: request.turnId,
@@ -542,7 +545,7 @@ describe('AgentChatPanel', () => {
 
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: { type: 'delta.thinking', turnId: request.turnId, text: '内部推理过程' },
       }),
     )
@@ -575,11 +578,11 @@ describe('AgentChatPanel', () => {
     const request = lastStartRequest(api)
     act(() => {
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: { type: 'turn.started', turnId: request.turnId, role: 'tutor', startedAt: '' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: {
           type: 'card.suggested',
           turnId: request.turnId,

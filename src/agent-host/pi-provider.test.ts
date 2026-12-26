@@ -302,14 +302,14 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
       {
         type: 'tool.started',
         turnId: 'turn-1',
-        toolCallId: 'call-read',
+        toolCallId: 'tool-1',
         toolName: 'read_document_context',
         summary: '读取第 1 页',
       },
       {
         type: 'tool.completed',
         turnId: 'turn-1',
-        toolCallId: 'call-read',
+        toolCallId: 'tool-1',
         toolName: 'read_document_context',
         ok: true,
         summary: '读取第 1 页',
@@ -317,14 +317,14 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
       {
         type: 'tool.started',
         turnId: 'turn-1',
-        toolCallId: 'call-card',
+        toolCallId: 'tool-2',
         toolName: 'create_knowledge_card',
         summary: '生成卡片草稿：梯度下降',
       },
       {
         type: 'tool.completed',
         turnId: 'turn-1',
-        toolCallId: 'call-card',
+        toolCallId: 'tool-2',
         toolName: 'create_knowledge_card',
         ok: true,
         summary: '生成卡片草稿：梯度下降',
@@ -588,8 +588,9 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
     )
     expect(oldAgain.at(-1)?.type).toBe('turn.completed')
     const oldAgainMessages = server.requests[14]!.body.messages.filter((m) => m.role !== 'system')
-    expect(oldAgainMessages).toHaveLength(1)
-    expect(JSON.stringify(oldAgainMessages)).not.toContain('清空后的问题')
+    expect(oldAgainMessages).toHaveLength(3)
+    expect(JSON.stringify(oldAgainMessages)).toContain('清空后的问题')
+    expect(JSON.stringify(oldAgainMessages)).toContain('旧会话重新进入')
     expect(JSON.stringify(oldAgainMessages)).not.toContain('新会话提问')
 
     provider.clearSession('session-bound')
@@ -612,5 +613,149 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
     expect(afterClearMessages).toHaveLength(1)
     expect(JSON.stringify(afterClearMessages)).toContain('清空会话后')
     expect(JSON.stringify(afterClearMessages)).not.toContain('旧会话重新进入')
+  }, 20_000)
+})
+
+describe('sessionId immutable document binding', () => {
+  it('rejects reusing a session across documents and clears bindings on document/session cleanup', async () => {
+    const server = await startMockServer((_request, response, index) => {
+      sendSse(response, [
+        chunk({ role: 'assistant', content: `回答 ${index + 1}` }),
+        chunk({}, 'stop'),
+      ])
+    })
+    const provider = providerWith()
+    const first = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-bind',
+          turnId: 'bind-1',
+          prompt: '问A',
+          documentId: 'doc-a',
+        }),
+        undefined,
+        options(server.url, 'sk-bind-key'),
+      ),
+    )
+    expect(first.at(-1)?.type).toBe('turn.completed')
+    expect(server.requests).toHaveLength(1)
+
+    const conflict = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-bind',
+          turnId: 'bind-2',
+          prompt: '问B',
+          documentId: 'doc-b',
+        }),
+        undefined,
+        options(server.url, 'sk-bind-key'),
+      ),
+    )
+    expect(conflict.map((event) => event.type)).toEqual(['turn.started', 'turn.error'])
+    expect(conflict[1]).toMatchObject({ code: 'CONFLICT' })
+    expect(server.requests).toHaveLength(1)
+
+    const sameDocument = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-bind',
+          turnId: 'bind-3',
+          prompt: '再问A',
+          documentId: 'doc-a',
+        }),
+        undefined,
+        options(server.url, 'sk-bind-key'),
+      ),
+    )
+    expect(sameDocument.at(-1)?.type).toBe('turn.completed')
+    expect(JSON.stringify(server.requests[1]!.body.messages)).toContain('问A')
+
+    provider.clearDocumentSessions(['doc-a'])
+    const rebind = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-bind',
+          turnId: 'bind-4',
+          prompt: '问B',
+          documentId: 'doc-b',
+        }),
+        undefined,
+        options(server.url, 'sk-bind-key'),
+      ),
+    )
+    expect(rebind.at(-1)?.type).toBe('turn.completed')
+    const rebindMessages = server.requests[2]!.body.messages.filter(
+      (message) => message.role !== 'system',
+    )
+    expect(rebindMessages).toHaveLength(1)
+    expect(JSON.stringify(rebindMessages)).toContain('问B')
+    expect(JSON.stringify(rebindMessages)).not.toContain('问A')
+
+    const nullBound = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'session-null', turnId: 'null-1', prompt: '无文档提问' }),
+        undefined,
+        options(server.url, 'sk-bind-key'),
+      ),
+    )
+    expect(nullBound.at(-1)?.type).toBe('turn.completed')
+    const nullConflict = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-null',
+          turnId: 'null-2',
+          prompt: '换文档',
+          documentId: 'doc-a',
+        }),
+        undefined,
+        options(server.url, 'sk-bind-key'),
+      ),
+    )
+    expect(nullConflict.at(-1)).toMatchObject({ type: 'turn.error', code: 'CONFLICT' })
+    provider.clearSession('session-null')
+    const nullRebind = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-null',
+          turnId: 'null-3',
+          prompt: '重新绑定',
+          documentId: 'doc-a',
+        }),
+        undefined,
+        options(server.url, 'sk-bind-key'),
+      ),
+    )
+    expect(nullRebind.at(-1)?.type).toBe('turn.completed')
+  }, 20_000)
+
+  it('keeps a session bound to its first document even when another session reads the same document', async () => {
+    const server = await startMockServer((_request, response, index) => {
+      sendSse(response, [
+        chunk({ role: 'assistant', content: `回答 ${index + 1}` }),
+        chunk({}, 'stop'),
+      ])
+    })
+    const provider = providerWith()
+    const run = (sessionId: string, turnId: string, prompt: string, documentId: string) =>
+      collect(
+        provider.streamTurn(
+          turnRequest({ sessionId, turnId, prompt, documentId }),
+          undefined,
+          options(server.url, 'sk-bind-key'),
+        ),
+      )
+    expect((await run('session-one', 'one-1', '问A', 'doc-a')).at(-1)?.type).toBe('turn.completed')
+    expect((await run('session-two', 'two-1', '另一个会话', 'doc-a')).at(-1)?.type).toBe(
+      'turn.completed',
+    )
+    const conflict = await run('session-one', 'one-2', '问B', 'doc-b')
+    expect(conflict.at(-1)).toMatchObject({ type: 'turn.error', code: 'CONFLICT' })
+    expect(server.requests).toHaveLength(2)
+    const stillSameDocument = await run('session-one', 'one-3', '继续问A', 'doc-a')
+    expect(stillSameDocument.at(-1)?.type).toBe('turn.completed')
+    const history = JSON.stringify(server.requests[2]!.body.messages)
+    expect(history).toContain('问A')
+    expect(history).not.toContain('另一个会话')
   }, 20_000)
 })

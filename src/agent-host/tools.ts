@@ -73,6 +73,58 @@ function describeContextFailure(result: PdfContextResult): string {
   return result.message || '无法读取当前文档上下文。'
 }
 
+/**
+ * Rebuilds tool arguments strictly from the tool's schema whitelist. Unknown keys
+ * (which could smuggle credentials as property names) are dropped, and only declared
+ * string content fields are redacted.
+ */
+export function sanitizeToolArguments(
+  toolName: string,
+  args: unknown,
+  redact?: (text: string) => string,
+): Record<string, unknown> {
+  const clean = redact ?? ((text: string) => text)
+  const record =
+    args && typeof args === 'object' && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : {}
+  const output: Record<string, unknown> = {}
+  const copyText = (key: string) => {
+    if (typeof record[key] === 'string') output[key] = clean(record[key] as string)
+  }
+  const copyNumber = (key: string) => {
+    const value = record[key]
+    if (typeof value === 'number' && Number.isFinite(value)) output[key] = value
+    else if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
+      output[key] = clean(value)
+    }
+  }
+  switch (toolName) {
+    case 'read_document_context':
+      copyNumber('page')
+      copyNumber('radius')
+      break
+    case 'create_knowledge_card':
+      copyText('title')
+      copyText('body')
+      copyText('sourceQuote')
+      copyNumber('page')
+      if (Array.isArray(record.tags)) {
+        output.tags = record.tags
+          .filter((item): item is string => typeof item === 'string')
+          .map(clean)
+      }
+      break
+    case 'search_cards':
+      copyText('query')
+      copyNumber('limit')
+      break
+    default:
+      break
+  }
+  return output
+}
+
 export function createAgentTools(runtime: AgentToolRuntime) {
   const { request, storage, emit, signal } = runtime
   const documentId = resolveAuthorizedDocumentId(request)
@@ -82,21 +134,6 @@ export function createAgentTools(runtime: AgentToolRuntime) {
       : undefined
   const fallbackPage = selection?.page ?? request.currentPage ?? 1
   const redact = runtime.redactText ?? ((text: string) => text)
-
-  function sanitizeArgsValue(value: unknown): unknown {
-    if (!runtime.redactText) return value
-    if (typeof value === 'string') return runtime.redactText(value)
-    if (Array.isArray(value)) return value.map(sanitizeArgsValue)
-    if (value && typeof value === 'object') {
-      const proto = Object.getPrototypeOf(value)
-      if (proto === Object.prototype || proto === null) {
-        const output: Record<string, unknown> = {}
-        for (const [key, item] of Object.entries(value)) output[key] = sanitizeArgsValue(item)
-        return output
-      }
-    }
-    return value
-  }
 
   function sanitizePdfResult(result: PdfContextResult): PdfContextResult {
     if (!runtime.redactText) return result
@@ -198,12 +235,13 @@ export function createAgentTools(runtime: AgentToolRuntime) {
         const pageCount = Math.max(1, Math.trunc(meta?.pageCount ?? 1) || 1)
         const page = Math.min(Math.max(1, Math.trunc(params.page ?? fallbackPage) || 1), pageCount)
         const providedQuote = params.sourceQuote?.trim()
-        const quote = redact(providedQuote || selection?.exactQuote?.trim() || title)
+        const rawSelectionQuote = selection?.exactQuote.trim()
+        const quote = redact(providedQuote || rawSelectionQuote || title)
         const inheritSelection = Boolean(
           selection &&
             page === selection.page &&
-            selection.exactQuote.trim() ===
-              (providedQuote || selection.exactQuote.trim()),
+            rawSelectionQuote !== undefined &&
+            quote === rawSelectionQuote,
         )
         source = {
           documentId,
@@ -289,11 +327,12 @@ export function createAgentTools(runtime: AgentToolRuntime) {
     },
   }
 
-  if (runtime.redactText) {
-    readDocumentContext.prepareArguments = (args) => sanitizeArgsValue(args) as never
-    createKnowledgeCard.prepareArguments = (args) => sanitizeArgsValue(args) as never
-    searchCardsTool.prepareArguments = (args) => sanitizeArgsValue(args) as never
-  }
+  readDocumentContext.prepareArguments = (args) =>
+    sanitizeToolArguments('read_document_context', args, runtime.redactText) as never
+  createKnowledgeCard.prepareArguments = (args) =>
+    sanitizeToolArguments('create_knowledge_card', args, runtime.redactText) as never
+  searchCardsTool.prepareArguments = (args) =>
+    sanitizeToolArguments('search_cards', args, runtime.redactText) as never
 
   return {
     read_document_context: readDocumentContext,

@@ -94,7 +94,7 @@ interface AgentState {
   loadProvider: () => Promise<void>
   setRole: (sessionKey: string, role: AgentRoleId) => void
   startTurn: (input: StartTurnInput) => Promise<void>
-  cancelTurn: (sessionKey: string) => Promise<void>
+  cancelTurn: (sessionKey: string, options?: { settleOnFailure?: boolean }) => Promise<void>
   cancelAll: () => Promise<void>
   clearSession: (sessionKey: string) => Promise<void>
   saveCard: (sessionKey: string, messageId: string, cardId: string) => Promise<void>
@@ -128,8 +128,8 @@ export const EMPTY_SESSION: AgentSession = {
 function createSession(key: string): AgentSession {
   return {
     key,
-    // Global (no-document) sessions must never reuse a fixed identifier across reloads.
-    sessionId: key === 'global' ? crypto.randomUUID() : key,
+    // Every new conversation (document-bound or global) gets a fresh non-reusable UUID.
+    sessionId: crypto.randomUUID(),
     generation: 0,
     role: 'tutor',
     messages: [],
@@ -406,56 +406,64 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     }
   },
 
-  async cancelTurn(sessionKey) {
+  async cancelTurn(sessionKey, options) {
     const session = get().sessions[sessionKey]
     const turn = session?.activeTurn
     if (!session || !turn) return
-    let cancelled = false
+    const settle = () => {
+      const current = get().sessions[sessionKey]
+      if (!current || current.activeTurn?.turnId !== turn.turnId) return
+      flushPendingDeltas()
+      const flushed = get().sessions[sessionKey]
+      if (!flushed || flushed.activeTurn?.turnId !== turn.turnId) return
+      set((latest) => ({
+        sessions: {
+          ...latest.sessions,
+          [sessionKey]: {
+            ...updateMessage(flushed, turn.assistantMessageId, (message) =>
+              settleTools({ ...message, pending: false, cancelled: true }, 'cancelled'),
+            ),
+            running: false,
+            activeTurn: undefined,
+            notice: undefined,
+          },
+        },
+      }))
+    }
     try {
       const response = await window.sova.invoke('agent.cancelTurn', {
         sessionId: turn.sessionId,
         turnId: turn.turnId,
       })
       if (!response.ok) throw new Error(failureText(response.error))
-      cancelled = response.data?.cancelled === true
     } catch {
       const current = get().sessions[sessionKey]
       if (current?.activeTurn?.turnId === turn.turnId) {
-        set((latest) => ({
-          sessions: {
-            ...latest.sessions,
-            [sessionKey]: { ...current, notice: '停止生成失败，请重试。' },
-          },
-        }))
+        if (options?.settleOnFailure) {
+          settle()
+        } else {
+          set((latest) => ({
+            sessions: {
+              ...latest.sessions,
+              [sessionKey]: { ...current, notice: '停止生成失败，请重试。' },
+            },
+          }))
+        }
       }
       return
     }
-    if (!cancelled) return
-    const current = get().sessions[sessionKey]
-    if (!current || current.activeTurn?.turnId !== turn.turnId) return
-    flushPendingDeltas()
-    const flushed = get().sessions[sessionKey]
-    if (!flushed || flushed.activeTurn?.turnId !== turn.turnId) return
-    set((latest) => ({
-      sessions: {
-        ...latest.sessions,
-        [sessionKey]: {
-          ...updateMessage(flushed, turn.assistantMessageId, (message) =>
-            settleTools({ ...message, pending: false, cancelled: true }, 'cancelled'),
-          ),
-          running: false,
-          activeTurn: undefined,
-          notice: undefined,
-        },
-      },
-    }))
+    // Settle the local turn even when the host reports cancelled=false (its terminal
+    // event may have just missed an unmounted subscription), avoiding a stuck running state.
+    settle()
   },
 
   async cancelAll() {
     const keys = Object.values(get().sessions)
       .filter((session) => session.activeTurn)
       .map((session) => session.key)
-    await Promise.all(keys.map((key) => get().cancelTurn(key)))
+    await Promise.all(
+      keys.map((key) => get().cancelTurn(key, { settleOnFailure: true })),
+    )
   },
 
   async clearSession(sessionKey) {
@@ -488,13 +496,27 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       }
     })
     try {
-      await window.sova.invoke('agent.cancelTurn', {
+      const response = await window.sova.invoke('agent.cancelTurn', {
         sessionId: oldSessionId,
         turnId: oldTurn?.turnId ?? crypto.randomUUID(),
         clearSession: true,
       })
+      if (!response.ok) throw new Error(failureText(response.error))
     } catch {
-      // Clearing the local transcript must remain available even if cancel/cleanup fails.
+      // The new session id is already a fresh UUID, so the old backend history can never
+      // be resurrected even if cleanup fails; surface a non-blocking notice instead.
+      const current = get().sessions[sessionKey]
+      if (current) {
+        set((latest) => ({
+          sessions: {
+            ...latest.sessions,
+            [sessionKey]: {
+              ...(latest.sessions[sessionKey] ?? current),
+              notice: '旧会话服务端清理失败，已切换到新会话。',
+            },
+          },
+        }))
+      }
     }
   },
 
@@ -683,4 +705,31 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
 export function selectSession(sessions: Record<string, AgentSession>, sessionKey: string) {
   return sessions[sessionKey] ?? EMPTY_SESSION
+}
+
+let streamSubscriberCount = 0
+let streamUnsubscribe: (() => void) | undefined
+
+/**
+ * Reference-counted single subscription shared by all mounted panels, so stream
+ * deltas are appended to the store exactly once no matter how many panels are open.
+ */
+export function acquireAgentStreamSubscription(): () => void {
+  if (!streamUnsubscribe) {
+    streamUnsubscribe = window.sova.on('agent.streamEvent', (payload) => {
+      useAgentStore.getState().handleStreamEvent(payload)
+    })
+  }
+  streamSubscriberCount += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    streamSubscriberCount = Math.max(0, streamSubscriberCount - 1)
+    if (streamSubscriberCount === 0) {
+      const unsubscribe = streamUnsubscribe
+      streamUnsubscribe = undefined
+      unsubscribe?.()
+    }
+  }
 }

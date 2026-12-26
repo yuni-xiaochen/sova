@@ -9,11 +9,19 @@ import {
 } from '@mariozechner/pi-ai'
 import { streamSimpleOpenAICompletions } from '@mariozechner/pi-ai/openai-completions'
 
+export interface SseToolCallState {
+  id: string
+  name: string
+  arguments: string
+}
+
 export interface SseVerificationState {
   sawDone: boolean
   sawFinishReason: boolean
-  sawData: boolean
+  finishReason?: string
+  sawContent: boolean
   malformed: boolean
+  toolCalls: Map<number, SseToolCallState>
 }
 
 const ZERO_USAGE: AssistantMessage['usage'] = {
@@ -28,24 +36,50 @@ const ZERO_USAGE: AssistantMessage['usage'] = {
 function inspectChunk(value: unknown, state: SseVerificationState) {
   if (!value || typeof value !== 'object') return
   const choices = (value as { choices?: unknown }).choices
-  if (!Array.isArray(choices)) return
-  for (const choice of choices) {
-    if (!choice || typeof choice !== 'object') continue
-    const finish = (choice as { finish_reason?: unknown }).finish_reason
-    if (typeof finish === 'string' && finish.length > 0) {
-      state.sawFinishReason = true
-      state.sawData = true
+  // Pi SDK consumes only choices[0]; termination/content signals elsewhere are ignored.
+  if (!Array.isArray(choices) || choices.length === 0) return
+  const choice = choices[0]
+  if (!choice || typeof choice !== 'object') return
+  const finish = (choice as { finish_reason?: unknown }).finish_reason
+  if (typeof finish === 'string' && finish.length > 0) {
+    state.sawFinishReason = true
+    state.finishReason = finish
+  }
+  const delta = (choice as { delta?: unknown }).delta
+  if (!delta || typeof delta !== 'object') return
+  const record = delta as Record<string, unknown>
+  if (typeof record.content === 'string' && record.content.length > 0) {
+    state.sawContent = true
+  } else if (Array.isArray(record.content) && record.content.length > 0) {
+    state.sawContent = true
+  }
+  for (const field of ['reasoning_content', 'reasoning', 'reasoning_text']) {
+    if (typeof record[field] === 'string' && (record[field] as string).length > 0) {
+      state.sawContent = true
     }
-    const delta = (choice as { delta?: unknown }).delta
-    if (!delta || typeof delta !== 'object') continue
-    const record = delta as Record<string, unknown>
-    if (typeof record.content === 'string' && record.content.length > 0) state.sawData = true
-    for (const field of ['reasoning_content', 'reasoning', 'reasoning_text']) {
-      if (typeof record[field] === 'string' && (record[field] as string).length > 0) {
-        state.sawData = true
+  }
+  if (Array.isArray(record.tool_calls)) {
+    for (const raw of record.tool_calls) {
+      if (!raw || typeof raw !== 'object') continue
+      const tool = raw as { index?: unknown; id?: unknown; function?: unknown }
+      const index =
+        typeof tool.index === 'number' && Number.isInteger(tool.index) && tool.index >= 0
+          ? tool.index
+          : 0
+      let entry = state.toolCalls.get(index)
+      if (!entry) {
+        entry = { id: '', name: '', arguments: '' }
+        state.toolCalls.set(index, entry)
+      }
+      if (typeof tool.id === 'string' && tool.id.length > 0 && !entry.id) entry.id = tool.id
+      if (tool.function && typeof tool.function === 'object') {
+        const fn = tool.function as { name?: unknown; arguments?: unknown }
+        if (typeof fn.name === 'string' && fn.name.length > 0 && !entry.name) entry.name = fn.name
+        if (typeof fn.arguments === 'string' && fn.arguments.length > 0) {
+          entry.arguments += fn.arguments
+        }
       }
     }
-    if (Array.isArray(record.tool_calls) && record.tool_calls.length > 0) state.sawData = true
   }
 }
 
@@ -69,6 +103,10 @@ function observeSseStream(
     try {
       parsed = JSON.parse(payload)
     } catch {
+      state.malformed = true
+      return
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       state.malformed = true
       return
     }
@@ -121,9 +159,31 @@ export function describeSseFailure(
 ): string | undefined {
   if (aborted) return undefined
   if (!state) return '模型服务未返回可验证的流式响应'
-  if (!state.sawData) return '模型流式响应为空，未返回有效内容'
+  if (state.malformed) return '模型流式响应包含无法解析的数据帧'
   if (!state.sawFinishReason && !state.sawDone) {
     return '模型流式响应意外中断（缺少 finish_reason 或 [DONE]）'
+  }
+  const toolEntries = [...state.toolCalls.values()]
+  if (
+    (state.finishReason === 'tool_calls' || state.finishReason === 'function_call') &&
+    toolEntries.length === 0
+  ) {
+    return '模型流式响应声明了工具调用但未返回任何工具调用'
+  }
+  for (const entry of toolEntries) {
+    if (!entry.id || !entry.name) return '模型工具调用缺少有效标识或名称'
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(entry.arguments)
+    } catch {
+      return '模型工具调用参数不是合法完整 JSON'
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return '模型工具调用参数必须是 JSON 对象'
+    }
+  }
+  if (!state.sawContent && toolEntries.length === 0) {
+    return '模型流式响应为空，未返回有效内容'
   }
   return undefined
 }
@@ -221,8 +281,9 @@ export function createVerifiedStreamFn(
         const current: SseVerificationState = {
           sawDone: false,
           sawFinishReason: false,
-          sawData: false,
+          sawContent: false,
           malformed: false,
+          toolCalls: new Map(),
         }
         state = current
         return new Response(observeSseStream(response.body, current), {

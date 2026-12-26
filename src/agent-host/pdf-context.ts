@@ -68,10 +68,6 @@ function abortError() {
   return error
 }
 
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw abortError()
-}
-
 export async function resolvePdfAssets(overrides?: Partial<PdfAssetPaths>): Promise<PdfAssetPaths> {
   const bundled = resolve(import.meta.dirname, 'pdfjs')
   const hasBundled = await stat(bundled).then(
@@ -209,6 +205,41 @@ function contentBudget(
  * timeout and AbortSignal. Missing, encrypted, or scanned files return structured
  * fallback data instead of throwing.
  */
+class PdfDeadlineError extends Error {
+  constructor() {
+    super('PDF context timeout')
+    this.name = 'PdfDeadlineError'
+  }
+}
+
+function abortable<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timedOut: () => boolean,
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(timedOut() ? new PdfDeadlineError() : abortError())
+  }
+  return new Promise<T>((resolvePromise, reject) => {
+    const onAbort = () => {
+      cleanup()
+      reject(timedOut() ? new PdfDeadlineError() : abortError())
+    }
+    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        cleanup()
+        resolvePromise(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
+
 export async function readPdfContext(options: ReadPdfContextOptions): Promise<PdfContextResult> {
   const { storage, authorizedDocumentId, signal } = options
   const requestedPage = Number.isFinite(options.page) ? Math.trunc(options.page) : 1
@@ -219,114 +250,169 @@ export async function readPdfContext(options: ReadPdfContextOptions): Promise<Pd
       message: '当前对话未绑定可读取的文档。',
     })
   }
-  throwIfAborted(signal)
 
-  let fileRecord: Pick<StudyDocument, 'id' | 'filePath' | 'contentHash'> | null
-  try {
-    fileRecord = await storage.getDocumentFile(authorizedDocumentId)
-  } catch {
-    fileRecord = null
+  const totalTimeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_PDF_TIMEOUT_MS)
+  const deadline = Date.now() + totalTimeoutMs
+  let timedOut = false
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, totalTimeoutMs)
+  timer.unref?.()
+  const onExternalAbort = () => controller.abort(signal?.reason)
+  if (signal?.aborted) onExternalAbort()
+  else signal?.addEventListener('abort', onExternalAbort, { once: true })
+  const checkAbort = () => {
+    if (!controller.signal.aborted) return
+    if (timedOut) throw new PdfDeadlineError()
+    throw abortError()
   }
-  if (!fileRecord || fileRecord.id !== authorizedDocumentId) {
-    return baseResult('not_found', {
-      documentId: authorizedDocumentId,
-      page: Math.max(1, requestedPage),
-      message: '未找到当前文档，可能已被删除或移动。',
-    })
-  }
-  let metadata: StudyDocument | undefined
-  try {
-    const documents = await storage.listDocuments({})
-    metadata = documents.find((item) => item.id === authorizedDocumentId)
-  } catch {
-    metadata = undefined
-  }
-  const documentTitle = metadata?.title?.trim() || '当前文档'
-  const pageCount = Math.max(1, Math.trunc(metadata?.pageCount ?? 1) || 1)
-  const page = clampPage(requestedPage, pageCount)
-  const radius = options.radius === 1 ? 1 : 0
-  const requestedPages: number[] = []
-  for (
-    let candidate = Math.max(1, page - radius);
-    candidate <= Math.min(pageCount, page + radius);
-    candidate++
-  ) {
-    requestedPages.push(candidate)
-  }
-
-  const effectiveMaxChars = Math.max(200, Math.trunc(options.maxChars ?? DEFAULT_PDF_MAX_CHARS))
-  const budget = contentBudget(documentTitle, page, pageCount, requestedPages, effectiveMaxChars)
-  const assets = await resolvePdfAssets(options.assets)
-  const outcome = await runPdfWorker(
-    {
-      filePath: resolve(fileRecord.filePath),
-      expectedHash: fileRecord.contentHash,
-      pages: requestedPages,
-      targetPage: page,
-      maxChars: budget,
-      cMapUrl: assets.cMapUrl,
-      standardFontDataUrl: assets.standardFontDataUrl,
-      workerSrc: assets.workerSrc,
-    },
-    {
-      workerUrl: options.workerUrl,
-      signal,
-      timeoutMs: options.timeoutMs ?? DEFAULT_PDF_TIMEOUT_MS,
-    },
-  ).catch((error: unknown) => {
-    if (error instanceof Error && error.name === 'AbortError') throw error
-    return { kind: 'error' as const }
-  })
-  throwIfAborted(signal)
-
-  if (outcome.kind === 'timeout') {
-    return baseResult('timeout', {
+  let documentTitle = '当前文档'
+  let pageCount = 1
+  let page = Math.max(1, requestedPage)
+  const timeoutResult = () =>
+    baseResult('timeout', {
       documentId: authorizedDocumentId,
       documentTitle,
       page,
       pageCount,
       message: '读取文档上下文超时，请稍后重试。',
     })
-  }
-  if (outcome.kind === 'error' || !outcome.response.ok) {
-    const reason =
-      outcome.kind === 'response' && !outcome.response.ok ? outcome.response.reason : 'error'
-    let status: PdfContextStatus = 'error'
-    let message = '读取文档上下文失败，请稍后重试。'
-    if (reason === 'encrypted') {
-      status = 'encrypted'
-      message = '该 PDF 已加密，无法读取正文。'
-    } else if (reason === 'unsafe' || reason === 'missing') {
-      status = 'invalid'
-      message = '文档文件缺失、路径不安全或已被替换，无法读取正文。'
-    } else if (reason === 'modified') {
-      status = 'invalid'
-      message = '文档文件内容已变化或无法校验，请重新导入后再试。'
-    } else if (reason === 'invalid') {
-      status = 'invalid'
-      message = '文档文件缺失或已损坏，无法读取正文。'
-    } else if (reason === 'empty') {
-      status = 'empty'
-      message = '未从该页提取到可读文本（可能是扫描版 PDF）。'
-    }
-    return baseResult(status, {
-      documentId: authorizedDocumentId,
-      documentTitle,
-      page,
-      pageCount,
-      message,
-    })
-  }
 
-  const workerPageCount = Math.max(1, outcome.response.pageCount || pageCount)
-  const pages: PdfTextWorkerPage[] = outcome.response.pages.map((item) => ({
-    page: item.page,
-    text: item.text.trim(),
-    truncated: item.truncated === true,
-  }))
-  const text = formatContext(documentTitle, page, workerPageCount, pages)
-  if (!pages.some((item) => item.text.length > 0)) {
-    return baseResult('empty', {
+  try {
+    checkAbort()
+    let fileRecord: Pick<StudyDocument, 'id' | 'filePath' | 'contentHash'> | null
+    try {
+      fileRecord = await abortable(
+        storage.getDocumentFile(authorizedDocumentId),
+        controller.signal,
+        () => timedOut,
+      )
+    } catch (error) {
+      checkAbort()
+      if (timedOut) throw new PdfDeadlineError()
+      fileRecord = null
+      void error
+    }
+    if (!fileRecord || fileRecord.id !== authorizedDocumentId) {
+      return baseResult('not_found', {
+        documentId: authorizedDocumentId,
+        page: Math.max(1, requestedPage),
+        message: '未找到当前文档，可能已被删除或移动。',
+      })
+    }
+    let metadata: StudyDocument | undefined
+    try {
+      const documents = await abortable(
+        storage.listDocuments({}),
+        controller.signal,
+        () => timedOut,
+      )
+      metadata = documents.find((item) => item.id === authorizedDocumentId)
+    } catch (error) {
+      checkAbort()
+      if (timedOut) throw new PdfDeadlineError()
+      metadata = undefined
+      void error
+    }
+    documentTitle = metadata?.title?.trim() || '当前文档'
+    pageCount = Math.max(1, Math.trunc(metadata?.pageCount ?? 1) || 1)
+    page = clampPage(requestedPage, pageCount)
+    const radius = options.radius === 1 ? 1 : 0
+    const requestedPages: number[] = []
+    for (
+      let candidate = Math.max(1, page - radius);
+      candidate <= Math.min(pageCount, page + radius);
+      candidate++
+    ) {
+      requestedPages.push(candidate)
+    }
+
+    const effectiveMaxChars = Math.max(200, Math.trunc(options.maxChars ?? DEFAULT_PDF_MAX_CHARS))
+    const budget = contentBudget(documentTitle, page, pageCount, requestedPages, effectiveMaxChars)
+    const assets = await abortable(resolvePdfAssets(options.assets), controller.signal, () => timedOut)
+    checkAbort()
+    let outcome: WorkerOutcome
+    try {
+      outcome = await runPdfWorker(
+        {
+          filePath: resolve(fileRecord.filePath),
+          expectedHash: fileRecord.contentHash,
+          pages: requestedPages,
+          targetPage: page,
+          maxChars: budget,
+          cMapUrl: assets.cMapUrl,
+          standardFontDataUrl: assets.standardFontDataUrl,
+          workerSrc: assets.workerSrc,
+        },
+        {
+          workerUrl: options.workerUrl,
+          signal: controller.signal,
+          timeoutMs: Math.max(1, deadline - Date.now()),
+        },
+      )
+    } catch (error) {
+      if (timedOut) throw new PdfDeadlineError()
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      outcome = { kind: 'error' }
+    }
+    checkAbort()
+    if (timedOut) throw new PdfDeadlineError()
+
+    if (outcome.kind === 'timeout') {
+      return timeoutResult()
+    }
+    if (outcome.kind === 'error' || !outcome.response.ok) {
+      const reason =
+        outcome.kind === 'response' && !outcome.response.ok ? outcome.response.reason : 'error'
+      let status: PdfContextStatus = 'error'
+      let message = '读取文档上下文失败，请稍后重试。'
+      if (reason === 'encrypted') {
+        status = 'encrypted'
+        message = '该 PDF 已加密，无法读取正文。'
+      } else if (reason === 'unsafe' || reason === 'missing') {
+        status = 'invalid'
+        message = '文档文件缺失、路径不安全或已被替换，无法读取正文。'
+      } else if (reason === 'modified') {
+        status = 'invalid'
+        message = '文档文件内容已变化或无法校验，请重新导入后再试。'
+      } else if (reason === 'invalid') {
+        status = 'invalid'
+        message = '文档文件缺失或已损坏，无法读取正文。'
+      } else if (reason === 'empty') {
+        status = 'empty'
+        message = '未从该页提取到可读文本（可能是扫描版 PDF）。'
+      }
+      return baseResult(status, {
+        documentId: authorizedDocumentId,
+        documentTitle,
+        page,
+        pageCount,
+        message,
+      })
+    }
+
+    const workerPageCount = Math.max(1, outcome.response.pageCount || pageCount)
+    const pages: PdfTextWorkerPage[] = outcome.response.pages.map((item) => ({
+      page: item.page,
+      text: item.text.trim(),
+      truncated: item.truncated === true,
+    }))
+    const text = formatContext(documentTitle, page, workerPageCount, pages)
+    if (!pages.some((item) => item.text.length > 0)) {
+      return baseResult('empty', {
+        documentId: authorizedDocumentId,
+        documentTitle,
+        page,
+        pageCount: workerPageCount,
+        pages,
+        text,
+        truncated: outcome.response.truncated,
+        message: '未从该页提取到可读文本（可能是扫描版 PDF）。',
+      })
+    }
+    return baseResult('ok', {
       documentId: authorizedDocumentId,
       documentTitle,
       page,
@@ -334,16 +420,12 @@ export async function readPdfContext(options: ReadPdfContextOptions): Promise<Pd
       pages,
       text,
       truncated: outcome.response.truncated,
-      message: '未从该页提取到可读文本（可能是扫描版 PDF）。',
     })
+  } catch (error) {
+    if (error instanceof PdfDeadlineError || timedOut) return timeoutResult()
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onExternalAbort)
   }
-  return baseResult('ok', {
-    documentId: authorizedDocumentId,
-    documentTitle,
-    page,
-    pageCount: workerPageCount,
-    pages,
-    text,
-    truncated: outcome.response.truncated,
-  })
 }

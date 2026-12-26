@@ -1,4 +1,5 @@
 import type { AgentRoleId, AgentStreamEvent } from '../shared/agent.ts'
+import { isAgentToolName } from './roles.ts'
 
 export interface MapperAssistantMessageLike {
   role?: string
@@ -90,6 +91,16 @@ export function createEventMapper(options: EventMapperOptions): AgentEventMapper
   const sanitizeError = options.sanitizeError ?? ((message: string) => message)
   const sanitizeText = options.sanitizeText ?? ((text: string) => text)
   const toolSummaries = new Map<string, string | undefined>()
+  const toolCallIds = new Map<string, string>()
+  let nextToolCallId = 1
+  const safeToolCallId = (externalId: string) => {
+    let mapped = toolCallIds.get(externalId)
+    if (!mapped) {
+      mapped = `tool-${nextToolCallId++}`
+      toolCallIds.set(externalId, mapped)
+    }
+    return mapped
+  }
   let started = false
   let terminal: MapperOutcome | undefined
 
@@ -179,27 +190,31 @@ export function createEventMapper(options: EventMapperOptions): AgentEventMapper
           break
         }
         case 'tool_execution_start': {
-          const rawSummary = summarizeToolCall(event.toolName, event.args)
+          const toolCallId = safeToolCallId(event.toolCallId)
+          const toolName = isAgentToolName(event.toolName) ? event.toolName : 'unknown_tool'
+          const rawSummary = summarizeToolCall(toolName, event.args)
           const summary = rawSummary === undefined ? undefined : sanitizeText(rawSummary)
-          toolSummaries.set(event.toolCallId, summary)
+          toolSummaries.set(toolCallId, summary)
           output.push({
             type: 'tool.started',
             turnId: options.turnId,
-            toolCallId: event.toolCallId,
-            toolName: event.toolName,
+            toolCallId,
+            toolName,
             ...(summary ? { summary } : {}),
           })
           break
         }
         case 'tool_execution_end': {
+          const toolCallId = safeToolCallId(event.toolCallId)
+          const toolName = isAgentToolName(event.toolName) ? event.toolName : 'unknown_tool'
           const summary =
-            toolSummaries.get(event.toolCallId) ?? summarizeToolCall(event.toolName, undefined)
-          toolSummaries.delete(event.toolCallId)
+            toolSummaries.get(toolCallId) ?? summarizeToolCall(toolName, undefined)
+          toolSummaries.delete(toolCallId)
           output.push({
             type: 'tool.completed',
             turnId: options.turnId,
-            toolCallId: event.toolCallId,
-            toolName: event.toolName,
+            toolCallId,
+            toolName,
             ok: event.isError !== true,
             ...(summary ? { summary: sanitizeText(summary) } : {}),
           })

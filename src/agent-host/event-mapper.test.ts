@@ -55,7 +55,7 @@ describe('AgentEventMapper', () => {
       {
         type: 'tool.started',
         turnId: 't1',
-        toolCallId: 'call-1',
+        toolCallId: 'tool-1',
         toolName: 'read_document_context',
         summary: '读取第 2 页及相邻页',
       },
@@ -67,7 +67,7 @@ describe('AgentEventMapper', () => {
       {
         type: 'tool.completed',
         turnId: 't1',
-        toolCallId: 'call-1',
+        toolCallId: 'tool-1',
         toolName: 'read_document_context',
         ok: true,
         summary: '读取第 2 页及相邻页',

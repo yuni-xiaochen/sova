@@ -327,13 +327,13 @@ describe('AgentChatPanel hardening', () => {
     const request = lastStartRequest(api)
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: { type: 'turn.started', turnId: request.turnId, role: 'tutor', startedAt: '' },
       }),
     )
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: { type: 'delta.text', turnId: request.turnId, text: '严格模式回答' },
       }),
     )
@@ -364,11 +364,11 @@ describe('AgentChatPanel hardening', () => {
     const first = lastStartRequest(api)
     act(() => {
       api.emit({
-        sessionId: 'doc',
+        sessionId: first.sessionId,
         event: { type: 'turn.started', turnId: first.turnId, role: 'tutor', startedAt: '' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId: first.sessionId,
         event: {
           type: 'tool.started',
           turnId: first.turnId,
@@ -399,11 +399,11 @@ describe('AgentChatPanel hardening', () => {
     const second = lastStartRequest(api)
     act(() => {
       api.emit({
-        sessionId: 'doc',
+        sessionId: second.sessionId,
         event: { type: 'turn.started', turnId: second.turnId, role: 'tutor', startedAt: '' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId: second.sessionId,
         event: {
           type: 'tool.started',
           turnId: second.turnId,
@@ -418,7 +418,7 @@ describe('AgentChatPanel hardening', () => {
     )
     act(() =>
       api.emit({
-        sessionId: 'doc',
+        sessionId: second.sessionId,
         event: {
           type: 'turn.error',
           turnId: second.turnId,
@@ -454,7 +454,7 @@ describe('AgentChatPanel hardening', () => {
     await waitFor(() => expect(lastStartRequest(api)).toBeTruthy())
     const oldRequest = lastStartRequest(api)
     fireEvent.click(screen.getByRole('button', { name: '清空会话' }))
-    await waitFor(() => expect(cancelPayload).toMatchObject({ sessionId: 'doc', clearSession: true }))
+    await waitFor(() => expect(cancelPayload).toMatchObject({ sessionId: oldRequest.sessionId, clearSession: true }))
     expect(document.querySelectorAll('.agent-message').length).toBe(0)
     fireEvent.click(screen.getByText('我该如何阅读这一页？'))
     await waitFor(() =>
@@ -604,11 +604,11 @@ describe('AgentChatPanel hardening', () => {
     const request = lastStartRequest(api)
     act(() => {
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: { type: 'turn.started', turnId: request.turnId, role: 'tutor', startedAt: '' },
       })
       api.emit({
-        sessionId: 'doc',
+        sessionId: request.sessionId,
         event: { type: 'delta.text', turnId: request.turnId, text: '新回答' },
       })
     })

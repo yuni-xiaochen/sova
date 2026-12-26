@@ -13,6 +13,10 @@ export function validateProviderBaseUrl(raw: unknown): BaseUrlValidationResult {
   if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) {
     return { ok: false, message: 'Base URL 无效' }
   }
+  // Reject trailing empty query/fragment markers that URL normalization would drop.
+  if (/[?#]$/.test(trimmed)) {
+    return { ok: false, message: 'Base URL 不应包含查询参数或片段' }
+  }
   let url: URL
   try {
     url = new URL(trimmed)

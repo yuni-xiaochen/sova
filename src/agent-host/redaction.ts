@@ -1,5 +1,11 @@
 const REDACTED = '[redacted]'
 const PATH_MARKER = '[path]'
+const REDACTION_MARKERS = ['[redacted]', '***', '[hidden]', '<redacted>']
+
+function markerFor(secret?: string) {
+  if (!secret) return REDACTED
+  return REDACTION_MARKERS.find((marker) => !marker.includes(secret)) ?? '***'
+}
 
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -8,10 +14,10 @@ function escapeRegExp(value: string) {
 /** Replaces occurrences of the current turn secret in a single string. */
 export function redactSecretText(text: string, secret?: string): string {
   if (!secret || !text || !text.includes(secret)) return text
-  return text.replaceAll(secret, REDACTED)
+  return text.replaceAll(secret, markerFor(secret))
 }
 
-/** Recursively replaces the current turn secret in plain objects/arrays/strings. */
+/** Recursively replaces the current turn secret in plain objects/arrays/strings, dropping leaked keys. */
 export function redactSecretValue<T>(value: T, secret?: string): T {
   if (!secret) return value
   if (typeof value === 'string') return redactSecretText(value, secret) as T
@@ -22,6 +28,7 @@ export function redactSecretValue<T>(value: T, secret?: string): T {
     if (proto === Object.prototype || proto === null) {
       const output: Record<string, unknown> = {}
       for (const [key, item] of Object.entries(value)) {
+        if (key.includes(secret)) continue
         output[key] = redactSecretValue(item, secret)
       }
       return output as T
@@ -46,6 +53,7 @@ export function createStreamSecretRedactor(secret?: string): StreamSecretRedacto
   let buffer = ''
   let redacted = false
   const key = secret ?? ''
+  const marker = markerFor(key)
   return {
     get redacted() {
       return redacted
@@ -62,7 +70,7 @@ export function createStreamSecretRedactor(secret?: string): StreamSecretRedacto
       while (true) {
         const index = buffer.indexOf(key)
         if (index === -1) break
-        output += buffer.slice(0, index) + REDACTED
+        output += buffer.slice(0, index) + marker
         buffer = buffer.slice(index + key.length)
         redacted = true
       }
@@ -88,7 +96,7 @@ export function createStreamSecretRedactor(secret?: string): StreamSecretRedacto
       buffer = ''
       if (rest.includes(key)) {
         redacted = true
-        return rest.replaceAll(key, REDACTED)
+        return rest.replaceAll(key, marker)
       }
       return rest
     },
@@ -96,13 +104,14 @@ export function createStreamSecretRedactor(secret?: string): StreamSecretRedacto
 }
 
 function redactText(text: string, secret?: string): string {
+  const marker = markerFor(secret)
   let result = text
   if (secret && secret.length > 0) {
-    result = result.replace(new RegExp(escapeRegExp(secret), 'g'), REDACTED)
+    result = result.replace(new RegExp(escapeRegExp(secret), 'g'), marker)
   }
-  result = result.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`)
-  result = result.replace(/\bsk-[A-Za-z0-9._~+/=-]{4,}/gi, REDACTED)
-  result = result.replace(/([?&](?:api_key|key|token|access_token)=)[^&\s]+/gi, `$1${REDACTED}`)
+  result = result.replace(/\bBearer[:\s]+[A-Za-z0-9._~+/=:-]+/gi, `Bearer ${marker}`)
+  result = result.replace(/\bsk-[A-Za-z0-9._~+/=:-]{4,}/gi, marker)
+  result = result.replace(/([?&](?:api_key|key|token|access_token)=)[^&\s]+/gi, `$1${marker}`)
   // Quoted absolute paths may contain spaces; unquoted paths may contain spaces in segments.
   result = result.replace(/(['"`])(?:[A-Za-z]:[\\/]|\\\\|\/)[^'"`\r\n]*\1/g, `$1${PATH_MARKER}$1`)
   result = result.replace(/\\\\[A-Za-z0-9._$-]+(?:\\[^\r\n"'`<>|?*()]+)+/g, PATH_MARKER)
@@ -111,7 +120,7 @@ function redactText(text: string, secret?: string): string {
     PATH_MARKER,
   )
   result = result.replace(
-    /(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?:[^\\/\r\n"'`<>|?*:]*?\\)*[^\\/\s\r\n"'`<>|?*:]+/g,
+    /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\r\n"'`<>|?*()\[\]{}]*/g,
     PATH_MARKER,
   )
   result = result.replace(
@@ -119,7 +128,7 @@ function redactText(text: string, secret?: string): string {
     PATH_MARKER,
   )
   result = result.replace(
-    /(?<![:\w/])\/(?!\/)(?:[^/\r\n"'`<>|?*()]*?\/)*[^/\s\r\n"'`<>|?*()]+/g,
+    /(?<![:\w/])\/(?!\/)[^\s\r\n"'`<>|?*()\[\]{}][^\r\n"'`<>|?*()\[\]{}]*/g,
     PATH_MARKER,
   )
   return result
