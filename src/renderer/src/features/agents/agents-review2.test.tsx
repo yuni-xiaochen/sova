@@ -11,7 +11,7 @@ import type {
 import { useShell } from '../shell/store.ts'
 import { AgentChatPanel } from './AgentChatPanel.tsx'
 import { CardDraftCard } from './CardDraftCard.tsx'
-import { normalizeDisplayMath } from './MarkdownContent.tsx'
+import { MarkdownContent } from './MarkdownContent.tsx'
 import { ModelSettingsDialog } from './ModelSettingsDialog.tsx'
 import { flushPendingDeltas, useAgentStore } from './store.ts'
 
@@ -258,6 +258,116 @@ describe('ModelSettingsDialog clear-key isolation', () => {
       }),
     )
   })
+
+  it('saving one provider preserves other providers draft and closes only when no other drafts remain', async () => {
+    const secret = 'sk-openai-unsaved-key'
+    let settings = makeSettings(
+      { activeProvider: 'openai-compatible' },
+      {
+        'openai-compatible': { baseUrl: 'http://old.example/v1', model: 'old-model' },
+        deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+      },
+    )
+    const updates: unknown[] = []
+    installApi({
+      settings: () => settings,
+      invokeImpl: (channel, request) => {
+        if (channel !== 'settings.update') return undefined
+        const input = request as {
+          activeProvider?: ModelProviderPresetId
+          providers?: Record<string, Record<string, unknown>>
+        }
+        updates.push(input)
+        const providerId = (input.activeProvider ??
+          Object.keys(input.providers ?? {})[0] ??
+          settings.activeProvider) as ModelProviderPresetId
+        const patch = input.providers?.[providerId] ?? {}
+        const next = structuredClone(settings)
+        if (input.activeProvider) next.activeProvider = input.activeProvider
+        if (patch.apiKey === null) next.providers[providerId].hasApiKey = false
+        else if (typeof patch.apiKey === 'string') next.providers[providerId].hasApiKey = true
+        if (typeof patch.baseUrl === 'string') next.providers[providerId].baseUrl = patch.baseUrl
+        if (typeof patch.model === 'string') next.providers[providerId].model = patch.model
+        settings = next
+        return { ok: true, data: next }
+      },
+    })
+    useShell.setState({ settingsOpen: true })
+    render(<ModelSettingsDialog />)
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: /OpenAI 兼容/ })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存设置' })).not.toBeDisabled())
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'http://edited-openai.example/v1' },
+    })
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'edited-model' } })
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: secret } })
+
+    fireEvent.click(screen.getByRole('radio', { name: /DeepSeek/ }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('Base URL')).toHaveValue('https://api.deepseek.com'),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() =>
+      expect(
+        screen.getByText('已保存当前服务商配置；其他服务商仍有未保存草稿'),
+      ).toBeVisible(),
+    )
+    expect(useShell.getState().settingsOpen).toBe(true)
+    expect(updates.at(-1)).toEqual({
+      activeProvider: 'deepseek',
+      providers: {
+        deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+      },
+    })
+
+    fireEvent.click(screen.getByRole('radio', { name: /OpenAI 兼容/ }))
+    expect(screen.getByLabelText('Base URL')).toHaveValue('http://edited-openai.example/v1')
+    expect(screen.getByLabelText('Model')).toHaveValue('edited-model')
+    expect(screen.getByLabelText('API Key')).toHaveValue(secret)
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() =>
+      expect(updates.at(-1)).toEqual({
+        activeProvider: 'openai-compatible',
+        providers: {
+          'openai-compatible': {
+            baseUrl: 'http://edited-openai.example/v1',
+            model: 'edited-model',
+            apiKey: secret,
+          },
+        },
+      }),
+    )
+    await waitFor(() => expect(useShell.getState().settingsOpen).toBe(false))
+    expect(document.body.innerHTML).not.toContain(secret)
+  })
+
+  it('clears plaintext api key drafts when the dialog is closed and reopened', async () => {
+    const secret = 'sk-discard-on-close'
+    installApi({
+      settings: () => makeSettings({ activeProvider: 'deepseek' }),
+    })
+    useShell.setState({ settingsOpen: true })
+    render(<ModelSettingsDialog />)
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: /DeepSeek/ })).toHaveAttribute('aria-checked', 'true'),
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存设置' })).not.toBeDisabled())
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: secret } })
+    expect(screen.getByLabelText('API Key')).toHaveValue(secret)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(useShell.getState().settingsOpen).toBe(false))
+    expect(document.body.innerHTML).not.toContain(secret)
+
+    act(() => useShell.setState({ settingsOpen: true }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存设置' })).not.toBeDisabled())
+    expect(screen.getByLabelText('API Key')).toHaveValue('')
+    expect(document.body.innerHTML).not.toContain(secret)
+  })
 })
 
 describe('Renderer session and subscription hardening', () => {
@@ -378,45 +488,89 @@ describe('Renderer session and subscription hardening', () => {
   })
 })
 
-describe('Display math normalization hardening', () => {
-  it('normalizes CRLF, protects multiline inline code, mixed indentation and nested list fences', () => {
-    const crlf = normalizeDisplayMath('第一行\r\n$$x+y$$\r\n第三行')
-    expect(crlf).not.toContain('\r')
-    expect(crlf).toContain('第一行\n$$\nx+y\n$$\n第三行')
+describe('Display math AST normalization', () => {
+  const codeScenarios = [
+    {
+      name: 'a 4-space indented list-like code block',
+      markdown: '    - $$indented$$\n\n$$x^2$$',
+      literal: '- $$indented$$',
+    },
+    {
+      name: 'mixed space and tab indented code',
+      markdown: ' \t$$mixed$$\n\n$$x^2$$',
+      literal: '$$mixed$$',
+    },
+    {
+      name: 'a tilde fence nested inside a list item',
+      markdown: '- 说明\n  ~~~\n  $$inlist$$\n  ~~~\n\n$$x^2$$',
+      literal: '$$inlist$$',
+    },
+    {
+      name: 'blockquote-looking markers inside a fence',
+      markdown: '~~~\n> ~~~\n$$stillcode$$\n~~~\n\n$$x^2$$',
+      literal: '$$stillcode$$',
+    },
+    {
+      name: 'a multiline inline code span containing nested backticks',
+      markdown: '段落 ``反引号 ` 代码\n$$notmath$$\n结束``\n\n$$x^2$$',
+      literal: '$$notmath$$',
+    },
+    {
+      name: 'a fenced code block nested in a list item',
+      markdown: '  - ```js\n    $$nested$$\n    ```\n\n$$x^2$$',
+      literal: '$$nested$$',
+    },
+  ]
 
-    const inlineSpan = '段落 `跨行代码\n$$notmath$$\n代码结束`\n\n$$after$$'
-    const normalizedSpan = normalizeDisplayMath(inlineSpan)
-    expect(normalizedSpan).toContain('段落 `跨行代码\n$$notmath$$\n代码结束`')
-    expect(normalizedSpan).toContain('$$\nafter\n$$')
+  for (const scenario of codeScenarios) {
+    it(`keeps ${scenario.name} literal while rendering body math as .katex-display`, async () => {
+      const { container } = render(<MarkdownContent text={scenario.markdown} />)
+      await waitFor(() => expect(container.querySelector('.katex-display')).not.toBeNull())
+      expect(container.querySelectorAll('.katex-display')).toHaveLength(1)
+      const codeText = [...container.querySelectorAll('pre code, code')]
+        .map((node) => node.textContent ?? '')
+        .join('\n')
+      expect(codeText).toContain(scenario.literal)
+      expect(container.querySelectorAll('code .katex')).toHaveLength(0)
+    })
+  }
 
-    const resetSpan = '`未闭合\n\n$$reset$$'
-    expect(normalizeDisplayMath(resetSpan)).toContain('$$\nreset\n$$')
+  it('promotes standalone single-line display math, including CRLF and container lines, without promoting inline math', async () => {
+    const crlf = render(<MarkdownContent text={'第一行\r\n$$x+y$$\r\n第三行'} />)
+    await waitFor(() => expect(crlf.container.querySelector('.katex-display')).not.toBeNull())
+    expect(crlf.container.querySelectorAll('.katex-display')).toHaveLength(1)
+    expect(crlf.container.textContent).toContain('第一行')
+    expect(crlf.container.textContent).toContain('第三行')
+    cleanup()
 
-    expect(normalizeDisplayMath('    $$four$$')).toBe('    $$four$$')
-    expect(normalizeDisplayMath('\t$$tab$$')).toBe('\t$$tab$$')
-    expect(normalizeDisplayMath(' \t$$mixed$$')).toBe(' \t$$mixed$$')
-    expect(normalizeDisplayMath('   $$three$$')).toBe('   $$\nthree\n   $$')
+    const inlineSpan = render(
+      <MarkdownContent text={'段落 `跨行代码\n$$notmath$$\n代码结束`\n\n$$after$$'} />,
+    )
+    await waitFor(() => expect(inlineSpan.container.querySelector('.katex-display')).not.toBeNull())
+    const inlineCodeText = [...inlineSpan.container.querySelectorAll('pre code, code')]
+      .map((node) => node.textContent ?? '')
+      .join('\n')
+    expect(inlineCodeText).toContain('跨行代码')
+    expect(inlineCodeText).toContain('$$notmath$$')
+    expect(inlineSpan.container.querySelectorAll('.katex-display')).toHaveLength(1)
+    cleanup()
 
-    const listFence = '- 说明\n  ```tex\n  $$inlist$$\n  ```\n\n$$after$$'
-    const normalizedList = normalizeDisplayMath(listFence)
-    expect(normalizedList).toContain('  ```tex\n  $$inlist$$\n  ```')
-    expect(normalizedList).toContain('$$\nafter\n$$')
+    const containers = render(
+      <MarkdownContent text={'> $$q$$\n\n- $$m$$\n\n$$a$$ $$b$$\n\n$z$'} />,
+    )
+    await waitFor(() =>
+      expect(containers.container.querySelectorAll('.katex-display')).toHaveLength(2),
+    )
+    expect(containers.container.querySelectorAll('.katex').length).toBeGreaterThan(2)
+    expect(containers.container.querySelector('.katex-error')).toBeNull()
+  })
 
-    const nestedListFence = '  - ```js\n    $$nested$$\n    ```\n\n$$after$$'
-    const normalizedNested = normalizeDisplayMath(nestedListFence)
-    expect(normalizedNested).toContain('  - ```js\n    $$nested$$\n    ```')
-    expect(normalizedNested).toContain('$$\nafter\n$$')
-
-    const quoteFence = '> ```\n> $$quoted$$\n> ```\n\n$$after$$'
-    const normalizedQuote = normalizeDisplayMath(quoteFence)
-    expect(normalizedQuote).toContain('> ```\n> $$quoted$$\n> ```')
-    expect(normalizedQuote).toContain('$$\nafter\n$$')
-
-    expect(normalizeDisplayMath('> $$q$$')).toBe('> $$\n> q\n> $$')
-    expect(normalizeDisplayMath('- $$m$$')).toBe('- $$\n  m\n  $$')
-
-    const unclosed = '- ```\n  $$unclosed$$'
-    expect(normalizeDisplayMath(unclosed)).toBe(unclosed)
+  it('preserves unclosed nested fences literally when no math completes', async () => {
+    const { container } = render(<MarkdownContent text={'- ```\n  $$unclosed$$'} />)
+    await waitFor(() =>
+      expect(container.querySelector('pre code')?.textContent).toContain('$$unclosed$$'),
+    )
+    expect(container.querySelector('.katex')).toBeNull()
   })
 })
 

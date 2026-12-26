@@ -163,6 +163,23 @@ describe('sanitizeErrorMessage', () => {
     expect(clean).toContain('ok')
   })
 
+  it('redacts absolute paths with parentheses or brackets inside path segments', () => {
+    const raw = [
+      'open C:\\Program Files (x86)\\Private Folder\\Paper Draft | next ok',
+      'read "/Users/alice/My Books (2024)/Paper [v2]" denied | tail',
+    ].join(' | ')
+    const clean = sanitizeErrorMessage(new Error(raw))
+    expect(clean).not.toContain('x86')
+    expect(clean).not.toContain('Private Folder')
+    expect(clean).not.toContain('Paper Draft')
+    expect(clean).not.toContain('My Books')
+    expect(clean).not.toContain('Paper [v2]')
+    expect(clean).toContain('[path]')
+    expect(clean).toContain('next ok')
+    expect(clean).toContain('denied')
+    expect(clean).toContain('tail')
+  })
+
   it('returns a stable fallback for empty or unknown errors', () => {
     expect(sanitizeErrorMessage(undefined)).toBe('模型服务请求失败，请检查网络与模型配置。')
     expect(sanitizeErrorMessage('   ')).toBe('模型服务请求失败，请检查网络与模型配置。')

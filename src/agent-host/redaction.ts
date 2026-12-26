@@ -114,21 +114,21 @@ function redactText(text: string, secret?: string): string {
   result = result.replace(/([?&](?:api_key|key|token|access_token)=)[^&\s]+/gi, `$1${marker}`)
   // Quoted absolute paths may contain spaces; unquoted paths may contain spaces in segments.
   result = result.replace(/(['"`])(?:[A-Za-z]:[\\/]|\\\\|\/)[^'"`\r\n]*\1/g, `$1${PATH_MARKER}$1`)
-  result = result.replace(/\\\\[A-Za-z0-9._$-]+(?:\\[^\r\n"'`<>|?*()]+)+/g, PATH_MARKER)
+  result = result.replace(/\\\\[A-Za-z0-9._$-]+(?:\\[^\r\n"'`<>|?*]+)+/g, PATH_MARKER)
   result = result.replace(
     /(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?:[^\\/\r\n"'`<>|?*:]+[\\/])*[^\\/\r\n"'`<>|?*:]+?\.[A-Za-z0-9]{1,8}(?=$|[\s"'`()\[\]{},;:])/g,
     PATH_MARKER,
   )
   result = result.replace(
-    /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\r\n"'`<>|?*()\[\]{}]*/g,
+    /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\r\n"'`<>|?*{}]*/g,
     PATH_MARKER,
   )
   result = result.replace(
-    /(?<![:\w/])\/(?!\/)(?:[^/\r\n"'`<>|?*()]*?\/)*[^/\r\n"'`<>|?*()]+?\.[A-Za-z0-9]{1,8}(?=$|[\s"'`()\[\]{},;:])/g,
+    /(?<![:\w/])\/(?!\/)(?:[^/\r\n"'`<>|?*]*?\/)*[^/\r\n"'`<>|?*]+?\.[A-Za-z0-9]{1,8}(?=$|[\s"'`()\[\]{},;:])/g,
     PATH_MARKER,
   )
   result = result.replace(
-    /(?<![:\w/])\/(?!\/)[^\s\r\n"'`<>|?*()\[\]{}][^\r\n"'`<>|?*()\[\]{}]*/g,
+    /(?<![:\w/])\/(?!\/)[^\s\r\n"'`<>|?*{}][^\r\n"'`<>|?*{}]*/g,
     PATH_MARKER,
   )
   return result

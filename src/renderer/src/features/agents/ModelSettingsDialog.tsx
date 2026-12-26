@@ -77,6 +77,7 @@ export function ModelSettingsDialog() {
   const open = useShell((state) => state.settingsOpen)
   const setSettingsOpen = useShell((state) => state.setSettingsOpen)
   const [drafts, setDrafts] = useState<ProviderDrafts | undefined>()
+  const [savedDrafts, setSavedDrafts] = useState<ProviderDrafts | undefined>()
   const [selected, setSelected] = useState<ModelProviderPresetId>('fake-agent')
   const [apiKeys, setApiKeys] = useState<ApiKeyInputs>(emptyApiKeys)
   const [loading, setLoading] = useState(false)
@@ -84,10 +85,12 @@ export function ModelSettingsDialog() {
   const [saving, setSaving] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
   const requestIdRef = useRef(0)
 
   const resetDialogState = useCallback(() => {
     setDrafts(undefined)
+    setSavedDrafts(undefined)
     setSelected('fake-agent')
     setApiKeys(emptyApiKeys())
     setLoading(false)
@@ -95,6 +98,7 @@ export function ModelSettingsDialog() {
     setSaving(false)
     setClearing(false)
     setError(undefined)
+    setNotice(undefined)
   }, [])
 
   const loadSettings = useCallback(async () => {
@@ -102,13 +106,16 @@ export function ModelSettingsDialog() {
     setLoading(true)
     setLoadError(false)
     setError(undefined)
+    setNotice(undefined)
     try {
       const response = await window.sova.invoke('settings.get')
       if (requestIdRef.current !== requestId) return
       if (!response.ok || !response.data?.providers || !response.data.activeProvider) {
         throw new Error()
       }
-      setDrafts(draftsFromSettings(response.data))
+      const loaded = draftsFromSettings(response.data)
+      setDrafts(loaded)
+      setSavedDrafts(loaded)
       setSelected(response.data.activeProvider)
     } catch {
       if (requestIdRef.current === requestId) setLoadError(true)
@@ -134,6 +141,7 @@ export function ModelSettingsDialog() {
     if (busy) return
     setSelected(id)
     setError(undefined)
+    setNotice(undefined)
   }
 
   function updateDraft(field: 'baseUrl' | 'model', value: string) {
@@ -148,12 +156,28 @@ export function ModelSettingsDialog() {
     setApiKeys((current) => ({ ...current, [selected]: value }))
   }
 
+  function hasOtherUnsavedDrafts(providerId: ModelProviderPresetId) {
+    if (!drafts) return false
+    const baseline = savedDrafts ?? drafts
+    return (Object.keys(drafts) as ModelProviderPresetId[]).some((id) => {
+      if (id === providerId) return false
+      const draft = drafts[id]
+      const saved = baseline[id]
+      return (
+        draft.baseUrl.trim() !== saved.baseUrl.trim() ||
+        draft.model.trim() !== saved.model.trim() ||
+        (apiKeys[id] ?? '').trim().length > 0
+      )
+    })
+  }
+
   async function save() {
     if (busy || !drafts || saving) return
-    const draft = drafts[selected]
+    const providerId = selected
+    const draft = drafts[providerId]
     let baseUrl = draft.baseUrl.trim()
     const model = draft.model.trim()
-    if (selected !== 'fake-agent' && baseUrl) {
+    if (providerId !== 'fake-agent' && baseUrl) {
       const validation = validateProviderBaseUrl(baseUrl)
       if (!validation.ok) {
         setError(validation.message)
@@ -161,40 +185,53 @@ export function ModelSettingsDialog() {
       }
       baseUrl = validation.value
     }
-    const key = selected === 'fake-agent' ? '' : (apiKeys[selected] ?? '').trim()
+    const key = providerId === 'fake-agent' ? '' : (apiKeys[providerId] ?? '').trim()
     const patch: ModelProviderConfigPatch = {
-      ...(selected === 'fake-agent' ? {} : { baseUrl, model }),
+      ...(providerId === 'fake-agent' ? {} : { baseUrl, model }),
       ...(key ? { apiKey: key } : {}),
     }
     const requestId = requestIdRef.current
+    const otherDirty = hasOtherUnsavedDrafts(providerId)
     setSaving(true)
     setError(undefined)
+    setNotice(undefined)
     try {
       const response = await window.sova.invoke('settings.update', {
-        activeProvider: selected,
-        providers: { [selected]: patch },
+        activeProvider: providerId,
+        providers: { [providerId]: patch },
       })
       if (requestIdRef.current !== requestId) return
       if (!response.ok) throw new Error(response.error?.message || '保存设置失败')
-      const savedProvider = response.data?.providers?.[selected]
-      setDrafts((current) => {
-        if (!current) return current
-        return {
-          ...current,
-          [selected]: savedProvider
-            ? {
-                label: savedProvider.label?.trim() || current[selected].label,
-                baseUrl: savedProvider.baseUrl ?? current[selected].baseUrl,
-                model: savedProvider.model ?? current[selected].model,
-                hasApiKey: savedProvider.hasApiKey === true,
-              }
-            : { ...current[selected], hasApiKey: current[selected].hasApiKey || Boolean(key) }
-        }
-      })
+      const savedProvider = response.data?.providers?.[providerId]
+      const savedDraft: ProviderDraft = savedProvider
+        ? {
+            label: savedProvider.label?.trim() || draft.label,
+            baseUrl: savedProvider.baseUrl ?? baseUrl,
+            model: savedProvider.model ?? model,
+            hasApiKey: savedProvider.hasApiKey === true,
+          }
+        : {
+            ...draft,
+            baseUrl,
+            model,
+            hasApiKey: draft.hasApiKey || Boolean(key),
+          }
+      setDrafts((current) =>
+        current ? { ...current, [providerId]: { ...savedDraft } } : current,
+      )
+      setSavedDrafts((current) => ({
+        ...(current ?? drafts),
+        [providerId]: { ...savedDraft },
+      }))
+      setApiKeys((current) => ({ ...current, [providerId]: '' }))
       if (response.data?.activeProvider) setSelected(response.data.activeProvider)
-      setApiKeys(emptyApiKeys())
       await useAgentStore.getState().loadProvider()
-      if (requestIdRef.current === requestId) setSettingsOpen(false)
+      if (requestIdRef.current !== requestId) return
+      if (otherDirty) {
+        setNotice('已保存当前服务商配置；其他服务商仍有未保存草稿')
+      } else {
+        setSettingsOpen(false)
+      }
     } catch (caught) {
       if (requestIdRef.current === requestId) {
         setError(caught instanceof Error && caught.message ? caught.message : '保存设置失败')
@@ -229,6 +266,17 @@ export function ModelSettingsDialog() {
           },
         }
       })
+      setSavedDrafts((current) =>
+        current
+          ? {
+              ...current,
+              [providerId]: {
+                ...current[providerId],
+                hasApiKey: clearedProvider ? clearedProvider.hasApiKey === true : false,
+              },
+            }
+          : current,
+      )
       setApiKeys((current) => ({ ...current, [providerId]: '' }))
       await useAgentStore.getState().loadProvider()
     } catch (caught) {
@@ -376,6 +424,11 @@ export function ModelSettingsDialog() {
               )}
 
               {error && <p role="alert">{error}</p>}
+              {notice && (
+                <p role="status" className="text-caption text-secondary">
+                  {notice}
+                </p>
+              )}
 
               <footer className="agent-dialog-actions">
                 <Dialog.Close className="control px-2" disabled={saving}>

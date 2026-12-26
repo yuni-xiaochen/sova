@@ -1,4 +1,4 @@
-import type { AssistantMessage, ToolResultMessage, Usage } from '@mariozechner/pi-ai'
+import type { AssistantMessage, ToolCall, ToolResultMessage, Usage } from '@mariozechner/pi-ai'
 import { describe, expect, it } from 'vitest'
 import { redactSecretValue } from './redaction.ts'
 import { sanitizeCustomEvent, sanitizeHistoryMessages } from './sanitize.ts'
@@ -245,6 +245,62 @@ describe('sanitizeHistoryMessages', () => {
     expect(contentPayload).not.toContain(secret)
     expect((clean[0] as { content: string }).content).toBe('请看 [redacted]')
     expect(first.errorMessage).toBe('错误 [redacted]')
+  })
+
+  it('rebuilds content blocks without provider signature fields that may carry secrets', () => {
+    const messages: AssistantMessage[] = [
+      assistant({
+        content: [
+          {
+            type: 'thinking',
+            thinking: `思考 ${secret}`,
+            thinkingSignature: `encrypted-${secret}`,
+            redacted: true,
+          } as AssistantMessage['content'][number],
+          {
+            type: 'text',
+            text: `回答 ${secret}`,
+            textSignature: `signature-${secret}`,
+          } as AssistantMessage['content'][number],
+          {
+            type: 'toolCall',
+            id: 'call-signature',
+            name: 'search_cards',
+            arguments: { query: `查询 ${secret}`, limit: 3 },
+            thoughtSignature: `reasoning-${secret}`,
+          } as AssistantMessage['content'][number],
+        ],
+        diagnostics: [
+          {
+            type: 'provider_error',
+            timestamp: 1,
+            error: { name: 'Error', message: `诊断 ${secret}`, stack: `stack ${secret}` },
+            details: { reason: `详情 ${secret}` },
+          },
+        ],
+        stopReason: 'toolUse',
+      }),
+    ]
+    const clean = sanitizeHistoryMessages(messages, secret) as AssistantMessage[]
+    const content = clean[0]!.content
+    expect(JSON.stringify(clean)).not.toContain(secret)
+    expect(content).toHaveLength(3)
+    expect(content[0]).toEqual({ type: 'thinking', thinking: '思考 [redacted]', redacted: true })
+    expect(content[1]).toEqual({ type: 'text', text: '回答 [redacted]' })
+    const toolCall = content[2] as ToolCall
+    expect(toolCall).toEqual({
+      type: 'toolCall',
+      id: 'call-1',
+      name: 'search_cards',
+      arguments: { query: '查询 [redacted]', limit: 3 },
+    })
+    for (const key of ['thinkingSignature', 'textSignature', 'thoughtSignature']) {
+      expect(JSON.stringify(clean)).not.toContain(key)
+    }
+    expect(clean[0]!.api).toBe('openai-completions')
+    expect(clean[0]!.provider).toBe('deepseek')
+    expect(clean[0]!.model).toBe('deepseek-chat')
+    expect(clean[0]!.stopReason).toBe('toolUse')
   })
 })
 

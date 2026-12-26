@@ -6,167 +6,157 @@ import 'streamdown/styles.css'
 
 const mathPlugin = createMathPlugin({ singleDollarTextMath: true })
 
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/
-const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
-
-function leadingColumns(line: string) {
-  let columns = 0
-  for (const ch of line) {
-    if (ch === ' ') columns += 1
-    else if (ch === '\t') columns += 4 - (columns % 4)
-    else break
+interface MarkdownAstNode {
+  type?: unknown
+  value?: unknown
+  children?: MarkdownAstNode[]
+  data?: Record<string, unknown>
+  position?: {
+    start?: { offset?: number }
+    end?: { offset?: number }
   }
-  return columns
 }
 
-function stripIndentColumns(text: string, maxColumns: number) {
-  let columns = 0
-  let index = 0
-  while (index < text.length && columns < maxColumns) {
-    const ch = text[index]
-    if (ch === ' ') {
-      columns += 1
-      index += 1
-    } else if (ch === '\t') {
-      const step = 4 - (columns % 4)
-      if (columns + step > maxColumns) break
-      columns += step
-      index += 1
-    } else {
-      break
-    }
-  }
-  return text.slice(index)
-}
-
-function stripBlockquotePrefix(line: string) {
-  let rest = line
-  let prefix = ''
-  while (true) {
-    const quote = /^ {0,3}>[ \t]?/.exec(rest)
-    if (!quote) break
-    prefix += quote[0]
-    rest = rest.slice(quote[0].length)
-  }
-  return { content: rest, prefix }
-}
-
-/** Strips blockquote and list container markers for block syntax detection. */
-function stripContainerPrefix(line: string) {
-  const quoted = stripBlockquotePrefix(line)
-  let rest = quoted.content
-  const continuation = quoted.prefix
-  let indent = 0
-  let outputPrefix = continuation
-  while (true) {
-    const list = /^([ \t]*)(?:[-*+]|\d{1,9}[.)])([ \t]+)/.exec(rest)
-    if (!list) break
-    const consumed = list[0]
-    const width = consumed.replace(/\t/g, '    ').length
-    outputPrefix += ' '.repeat(width)
-    indent += width
-    rest = rest.slice(consumed.length)
-  }
+function createDisplayMathNode(value: string): MarkdownAstNode {
   return {
-    content: rest,
-    continuation: outputPrefix,
-    indent,
+    type: 'math',
+    value,
+    data: {
+      hName: 'pre',
+      hChildren: [
+        {
+          type: 'element',
+          tagName: 'code',
+          properties: { className: ['language-math', 'math-display'] },
+          children: [{ type: 'text', value }],
+        },
+      ],
+    },
   }
 }
 
-/** Tracks Markdown inline code spans (including spans crossing line breaks). */
-function scanInlineCode(line: string, openLength: number) {
-  let open = openLength
-  let index = 0
-  while (index < line.length) {
-    if (line[index] !== '`') {
-      index += 1
-      continue
-    }
-    let end = index
-    while (end < line.length && line[end] === '`') end += 1
-    const runLength = end - index
-    if (open === 0) open = runLength
-    else if (runLength === open) open = 0
-    index = end
-  }
-  return open
+function isStandaloneDoubleDollarMath(node: MarkdownAstNode, source: unknown): boolean {
+  if (typeof source !== 'string') return false
+  const start = node.position?.start?.offset
+  const end = node.position?.end?.offset
+  if (typeof start !== 'number' || typeof end !== 'number') return false
+  const raw = source.slice(start, end)
+  return (
+    raw.length > 4 &&
+    raw.startsWith('$$') &&
+    raw.endsWith('$$') &&
+    !raw.slice(2, -2).includes('$$')
+  )
 }
 
 /**
- * Turns standalone single-line `$$ ... $$` body lines into fenced display math so KaTeX
- * renders display equations while streaming, without touching blockquote/list fenced code
- * blocks, mixed space/tab indented code lines, multiline inline code spans or inline code.
+ * Remark AST plugin promoting standalone single-line `$$...$$` paragraphs (including
+ * standalone lines inside soft-wrapped paragraphs) to block math. The Markdown parser
+ * has already classified fenced/indented code and inline code spans, so those nodes
+ * are never touched. Single-dollar `$...$` math remains inline.
  */
-export function normalizeDisplayMath(markdown: string) {
-  const output: string[] = []
-  let fence: { char: string; length: number; indent: number } | undefined
-  let inlineCodeOpen = 0
-  for (const raw of markdown.replace(/\r\n?/g, '\n').split('\n')) {
-    const stripped = stripContainerPrefix(raw)
-    const { content, continuation } = stripped
-    if (fence) {
-      // Only blockquote markers and list content indentation may prefix closing fences;
-      // code that happens to start with a list marker must stay literal inside the fence.
-      const quotedForClose = stripBlockquotePrefix(raw).content
-      const closingCandidate = stripIndentColumns(quotedForClose, fence.indent)
-      const close = FENCE_CLOSE.exec(closingCandidate)
-      if (close) {
-        const marker = close[1]!
-        if (marker[0] === fence.char && marker.length >= fence.length) fence = undefined
-      }
-      output.push(raw)
-      continue
-    }
-    if (raw.trim() === '' || content.trim() === '') {
-      inlineCodeOpen = 0
-      output.push(raw)
-      continue
-    }
-    if (inlineCodeOpen > 0) {
-      inlineCodeOpen = scanInlineCode(content, inlineCodeOpen)
-      output.push(raw)
-      continue
-    }
-    if (leadingColumns(content) >= 4) {
-      output.push(raw)
-      continue
-    }
-    const open = FENCE_OPEN.exec(content)
-    if (open) {
-      const marker = open[1]!
-      const info = open[2] ?? ''
-      const char = marker[0]!
-      if (!(char === '`' && info.includes('`'))) {
-        fence = { char, length: marker.length, indent: stripped.indent }
-        output.push(raw)
-        continue
-      }
-    }
-    inlineCodeOpen = scanInlineCode(content, 0)
-    if (inlineCodeOpen > 0 || content.includes('`')) {
-      output.push(raw)
-      continue
-    }
-    const trimmed = content.trim()
-    if (trimmed.length > 4 && trimmed.startsWith('$$') && trimmed.endsWith('$$')) {
-      const inner = trimmed.slice(2, -2).trim()
-      if (inner && !inner.includes('$$')) {
-        const indent = content.slice(0, content.length - content.trimStart().length)
-        if (continuation === '') {
-          output.push(`${indent}$$\n${inner}\n${indent}$$`)
+export function displayMathRemarkPlugin() {
+  return (tree: MarkdownAstNode, file?: { value?: unknown }) => {
+    const source = file?.value
+    const isWhitespaceText = (node: MarkdownAstNode) =>
+      node.type === 'text' && typeof node.value === 'string' && node.value.trim() === ''
+
+    const splitLines = (children: MarkdownAstNode[]): MarkdownAstNode[][] => {
+      const lines: MarkdownAstNode[][] = [[]]
+      for (const child of children) {
+        if (
+          child.type === 'text' &&
+          typeof child.value === 'string' &&
+          child.value.includes('\n')
+        ) {
+          const parts = child.value.split('\n')
+          for (let index = 0; index < parts.length; index++) {
+            if (index > 0) lines.push([])
+            const part = parts[index]!
+            if (part.length > 0) lines[lines.length - 1]!.push({ type: 'text', value: part })
+          }
         } else {
-          const outerPrefix = raw.slice(0, raw.length - content.length)
-          const linePrefix = continuation + indent
-          output.push(`${outerPrefix}${indent}$$\n${linePrefix}${inner}\n${linePrefix}$$`)
+          lines[lines.length - 1]!.push(child)
         }
-        continue
+      }
+      return lines
+    }
+
+    const mathForLine = (line: MarkdownAstNode[]): MarkdownAstNode | undefined => {
+      const significant = line.filter((part) => !isWhitespaceText(part))
+      const inline = significant[0]
+      if (
+        significant.length !== 1 ||
+        inline?.type !== 'inlineMath' ||
+        typeof inline.value !== 'string' ||
+        inline.value.trim().length === 0 ||
+        !isStandaloneDoubleDollarMath(inline, source)
+      ) {
+        return undefined
+      }
+      return createDisplayMathNode(inline.value.trim())
+    }
+
+    const paragraphFromLines = (lines: MarkdownAstNode[][]): MarkdownAstNode | undefined => {
+      let start = 0
+      let end = lines.length
+      while (start < end && lines[start]!.every(isWhitespaceText)) start++
+      while (end > start && lines[end - 1]!.every(isWhitespaceText)) end--
+      if (start >= end) return undefined
+      const children: MarkdownAstNode[] = []
+      for (let index = start; index < end; index++) {
+        if (index > start) children.push({ type: 'text', value: '\n' })
+        children.push(...lines[index]!)
+      }
+      return { type: 'paragraph', children }
+    }
+
+    const transformParagraph = (paragraph: MarkdownAstNode): MarkdownAstNode[] => {
+      if (!Array.isArray(paragraph.children)) return [paragraph]
+      const lines = splitLines(paragraph.children)
+      if (!lines.some((line) => mathForLine(line) !== undefined)) return [paragraph]
+      const replacement: MarkdownAstNode[] = []
+      let buffer: MarkdownAstNode[][] = []
+      const flushBuffer = () => {
+        const block = paragraphFromLines(buffer)
+        if (block) replacement.push(block)
+        buffer = []
+      }
+      for (const line of lines) {
+        const math = mathForLine(line)
+        if (math) {
+          flushBuffer()
+          replacement.push(math)
+        } else {
+          buffer.push(line)
+        }
+      }
+      flushBuffer()
+      return replacement.length > 0 ? replacement : [paragraph]
+    }
+
+    const visit = (node: MarkdownAstNode) => {
+      const children = node.children
+      if (!Array.isArray(children)) return
+      for (let index = 0; index < children.length; index++) {
+        const child = children[index]
+        if (!child || typeof child !== 'object') continue
+        if (child.type === 'paragraph') {
+          const replacement = transformParagraph(child)
+          if (replacement.length === 1 && replacement[0] === child) continue
+          children.splice(index, 1, ...replacement)
+          index += replacement.length - 1
+          continue
+        }
+        if (child.type === 'code' || child.type === 'inlineCode') continue
+        visit(child)
       }
     }
-    output.push(raw)
+    visit(tree)
   }
-  return output.join('\n')
 }
+
+const REMARK_PLUGINS = [displayMathRemarkPlugin]
 
 function SafeImage({ src, alt, title }: ComponentProps<'img'>) {
   const url = typeof src === 'string' ? src : undefined
@@ -199,13 +189,14 @@ export function MarkdownContent({ text, streaming = false, className }: Markdown
     <Streamdown
       className={className ? `agent-markdown ${className}` : 'agent-markdown'}
       plugins={{ math: mathPlugin }}
+      remarkPlugins={REMARK_PLUGINS}
       components={COMPONENTS}
       mode={streaming ? 'streaming' : 'static'}
       isAnimating={streaming}
       animated={false}
       controls={false}
     >
-      {normalizeDisplayMath(text)}
+      {text}
     </Streamdown>
   )
 }

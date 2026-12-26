@@ -605,4 +605,105 @@ describe('agent turn lifecycle over AgentHost', () => {
     expect(view.send.mock.calls.some(([, payload]) => payload.event.text === '忽略')).toBe(false)
     expect(view.send.mock.calls.at(-1)![1].event).toMatchObject({ type: 'delta.text', text: '保留' })
   })
+
+  it('registers session document bindings only after completed history and ignores failed preflight turns', async () => {
+    const { host, channel, clearDocumentSessions } = createHost()
+    const agent = createAgent(() => {}, host)
+    const view = sender()
+    const first = { sessionId: 'session-keep', turnId: 'keep-1', documentId: 'doc-a' }
+    const startingFirst = agent['agent.startTurn'](
+      { ...first, role: 'tutor', prompt: '问文档A' },
+      view as unknown as WebContents,
+    )
+    channel(first.sessionId, first.turnId)!.push(started(first.turnId))
+    await startingFirst
+    channel(first.sessionId, first.turnId)!.push({
+      type: 'turn.completed',
+      turnId: first.turnId,
+      completedAt: new Date().toISOString(),
+    })
+    await flush()
+
+    for (let index = 0; index < 128; index++) {
+      const ids = { sessionId: `failed-${index}`, turnId: `failed-turn-${index}` }
+      const starting = agent['agent.startTurn'](
+        {
+          ...ids,
+          role: 'tutor',
+          prompt: '缺少密钥',
+          documentId: `doc-failed-${index}`,
+        },
+        view as unknown as WebContents,
+      )
+      const turnChannel = channel(ids.sessionId, ids.turnId)!
+      turnChannel.push(started(ids.turnId))
+      await starting
+      turnChannel.push({
+        type: 'turn.error',
+        turnId: ids.turnId,
+        code: 'PROVIDER_ERROR',
+        message: '尚未配置 API Key',
+      })
+      await flush()
+    }
+
+    await expect(
+      agent['agent.startTurn'](
+        { sessionId: 'session-keep', turnId: 'keep-conflict', role: 'tutor', prompt: '问文档B', documentId: 'doc-b' },
+        view as unknown as WebContents,
+      ),
+    ).rejects.toMatchObject({ error: { code: 'CONFLICT' } })
+
+    // Failed sessions never produced history, so they are not bound to their document.
+    const failedRebind = { sessionId: 'failed-127', turnId: 'failed-rebind', documentId: 'doc-b' }
+    const startingRebind = agent['agent.startTurn'](
+      { ...failedRebind, role: 'tutor', prompt: '换文档' },
+      view as unknown as WebContents,
+    )
+    channel(failedRebind.sessionId, failedRebind.turnId)!.push(started(failedRebind.turnId))
+    await expect(startingRebind).resolves.toEqual({
+      sessionId: failedRebind.sessionId,
+      turnId: failedRebind.turnId,
+    })
+    await agent['agent.cancelTurn'](
+      { sessionId: failedRebind.sessionId, turnId: failedRebind.turnId },
+      view as unknown as WebContents,
+    )
+
+    agent.cancelDocumentTurns(['doc-a'])
+    expect(clearDocumentSessions).toHaveBeenCalledWith(['doc-a'])
+    const rebound = { sessionId: 'session-keep', turnId: 'keep-2', documentId: 'doc-b' }
+    const startingAfterClear = agent['agent.startTurn'](
+      { ...rebound, role: 'tutor', prompt: '删除文档A后问B' },
+      view as unknown as WebContents,
+    )
+    channel(rebound.sessionId, rebound.turnId)!.push(started(rebound.turnId))
+    await expect(startingAfterClear).resolves.toEqual({
+      sessionId: rebound.sessionId,
+      turnId: rebound.turnId,
+    })
+  })
+
+  it('rejects a concurrent turn for the same session with a different authorized document', async () => {
+    const { host, channel } = createHost()
+    const agent = createAgent(() => {}, host)
+    const view = sender()
+    const first = { sessionId: 'session-active', turnId: 'active-1', documentId: 'doc-a' }
+    const starting = agent['agent.startTurn'](
+      { ...first, role: 'tutor', prompt: '问文档A' },
+      view as unknown as WebContents,
+    )
+    channel(first.sessionId, first.turnId)!.push(started(first.turnId))
+    await starting
+    await expect(
+      agent['agent.startTurn'](
+        { sessionId: 'session-active', turnId: 'active-2', role: 'tutor', prompt: '问文档B', documentId: 'doc-b' },
+        view as unknown as WebContents,
+      ),
+    ).rejects.toMatchObject({ error: { code: 'CONFLICT' } })
+    await agent['agent.cancelTurn'](
+      { sessionId: first.sessionId, turnId: first.turnId },
+      view as unknown as WebContents,
+    )
+  })
 })

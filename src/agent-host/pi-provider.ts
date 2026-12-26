@@ -39,9 +39,10 @@ export interface PiAgentProviderDependencies {
   now?: () => string
 }
 
-interface SessionMemory {
+interface HistoryEntry {
+  /** Immutable document authorization captured when this session's history is created. */
+  readonly documentId: string | null
   messages: Message[]
-  documentId?: string
 }
 
 const MAX_PROMPT_CONTEXT_CHARS = 2000
@@ -198,8 +199,7 @@ function mapAgentEvent(
  */
 export class PiAgentProvider implements AgentProvider {
   readonly id = 'pi-agent'
-  private readonly sessions = new Map<string, SessionMemory>()
-  private readonly sessionDocuments = new Map<string, string | null>()
+  private readonly histories = new Map<string, HistoryEntry>()
   private readonly activeControllers = new Set<AbortController>()
   private readonly maxHistoryTurns: number
   private readonly maxSessions: number
@@ -209,34 +209,25 @@ export class PiAgentProvider implements AgentProvider {
 
   constructor(private readonly deps: PiAgentProviderDependencies) {
     this.maxHistoryTurns = Math.max(1, deps.maxHistoryTurns ?? 10)
-    this.maxSessions = Math.max(1, deps.maxSessions ?? 64)
+    this.maxSessions = Math.max(1, deps.maxSessions ?? 128)
     this.now = deps.now
   }
 
   clearSession(sessionId: string) {
-    this.sessions.delete(sessionId)
-    this.sessionDocuments.delete(sessionId)
+    this.histories.delete(sessionId)
   }
 
   clearDocumentSessions(documentIds: string[]) {
     const ids = new Set(documentIds)
-    for (const [sessionId, documentId] of [...this.sessionDocuments]) {
-      if (ids.has(sessionId) || (documentId !== null && ids.has(documentId))) {
-        this.sessionDocuments.delete(sessionId)
-        this.sessions.delete(sessionId)
-      }
-    }
-    for (const [sessionId, memory] of [...this.sessions]) {
-      if (ids.has(sessionId) || (memory.documentId !== undefined && ids.has(memory.documentId))) {
-        this.sessions.delete(sessionId)
-        this.sessionDocuments.delete(sessionId)
+    for (const [sessionId, entry] of [...this.histories]) {
+      if (ids.has(sessionId) || (entry.documentId !== null && ids.has(entry.documentId))) {
+        this.histories.delete(sessionId)
       }
     }
   }
 
   clearAll() {
-    this.sessions.clear()
-    this.sessionDocuments.clear()
+    this.histories.clear()
   }
 
   dispose() {
@@ -244,44 +235,35 @@ export class PiAgentProvider implements AgentProvider {
     this.disposed = true
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
-    this.sessions.clear()
-    this.sessionDocuments.clear()
+    this.histories.clear()
   }
 
   private readHistory(sessionId: string): Message[] {
-    const memory = this.sessions.get(sessionId)
-    return memory ? cloneMessages(memory.messages) : []
+    const entry = this.histories.get(sessionId)
+    return entry ? cloneMessages(entry.messages) : []
   }
 
-  private bindSessionDocument(sessionId: string, documentId: string | null) {
-    if (this.sessionDocuments.has(sessionId)) return
-    this.sessionDocuments.set(sessionId, documentId)
-    while (this.sessionDocuments.size > this.maxSessions) {
-      const oldest = this.sessionDocuments.keys().next().value
-      if (oldest === undefined) break
-      this.sessionDocuments.delete(oldest)
-    }
+  private ensureHistory(sessionId: string, documentId: string | null): boolean {
+    if (this.histories.has(sessionId)) return false
+    this.histories.set(sessionId, { documentId, messages: [] })
+    return true
   }
 
-  private rememberDocument(sessionId: string, documentId: string | undefined) {
-    if (!documentId) return
-    const existing = this.sessions.get(sessionId)
-    if (existing) existing.documentId = documentId
-  }
-
-  private appendHistory(sessionId: string, documentId: string | undefined, messages: Message[]) {
-    const existing = this.sessions.get(sessionId)
+  private appendHistory(sessionId: string, documentId: string | null, messages: Message[]) {
+    const existing = this.histories.get(sessionId)
+    if (existing && existing.documentId !== documentId) return
     const combined = [...(existing?.messages ?? []), ...messages]
     const trimmed = trimHistory(combined, this.maxHistoryTurns)
-    this.sessions.delete(sessionId)
-    this.sessions.set(sessionId, {
+    const entry: HistoryEntry = {
+      documentId: existing ? existing.documentId : documentId,
       messages: cloneMessages(trimmed),
-      documentId: documentId ?? existing?.documentId,
-    })
-    while (this.sessions.size > this.maxSessions) {
-      const oldest = this.sessions.keys().next().value
+    }
+    this.histories.delete(sessionId)
+    this.histories.set(sessionId, entry)
+    while (this.histories.size > this.maxSessions) {
+      const oldest = this.histories.keys().next().value
       if (oldest === undefined) break
-      this.sessions.delete(oldest)
+      this.histories.delete(oldest)
     }
   }
 
@@ -316,6 +298,7 @@ export class PiAgentProvider implements AgentProvider {
 
     const run = (async () => {
       let flushRedactors = () => {}
+      let createdHistory = false
       try {
         push(mapper.open())
         if (this.disposed) throw new ProviderConfigurationError('模型服务已关闭')
@@ -325,13 +308,12 @@ export class PiAgentProvider implements AgentProvider {
           return
         }
         const documentId = resolveAuthorizedDocumentId(request) ?? null
-        const boundDocument = this.sessionDocuments.get(request.sessionId)
-        if (boundDocument !== undefined && boundDocument !== documentId) {
+        const existingEntry = this.histories.get(request.sessionId)
+        if (existingEntry && existingEntry.documentId !== documentId) {
           failed = true
           push(mapper.fail('CONFLICT', '会话已绑定到其他文档，请先清空会话后重试。'))
           return
         }
-        this.bindSessionDocument(request.sessionId, documentId)
         if (!options) throw new ProviderConfigurationError('模型服务配置缺失')
         const route = resolveProviderRoute(options.providerId, options.config)
         const model = createPiModel(route)
@@ -344,7 +326,9 @@ export class PiAgentProvider implements AgentProvider {
           return
         }
 
-        this.rememberDocument(request.sessionId, documentId ?? undefined)
+        // Only sessions that pass preflight occupy a history slot; cleanup below removes
+        // empty entries when the turn produces no history.
+        createdHistory = this.ensureHistory(request.sessionId, documentId)
         const history = this.readHistory(request.sessionId)
         const redactText = (text: string) => redactSecretText(text, apiKey)
         const tools: AgentTool<any, any>[] = createRoleTools({
@@ -452,7 +436,7 @@ export class PiAgentProvider implements AgentProvider {
         if (!failed && mapper.outcome === 'completed') {
           this.appendHistory(
             request.sessionId,
-            documentId ?? undefined,
+            documentId,
             sanitizeHistoryMessages(newMessages, apiKey),
           )
         }
@@ -461,6 +445,10 @@ export class PiAgentProvider implements AgentProvider {
         flushRedactors()
         push(mapper.fail('PROVIDER_ERROR', sanitizeErrorMessage(error, secret)))
       } finally {
+        if (createdHistory) {
+          const entry = this.histories.get(request.sessionId)
+          if (entry && entry.messages.length === 0) this.histories.delete(request.sessionId)
+        }
         finished = true
         queue.close()
       }

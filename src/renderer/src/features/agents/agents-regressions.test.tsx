@@ -13,7 +13,7 @@ import { useShell } from '../shell/store.ts'
 import { AgentChatPanel } from './AgentChatPanel.tsx'
 import { AgentComposer } from './AgentComposer.tsx'
 import { LazyMarkdownContent } from './LazyMarkdownContent.tsx'
-import { MarkdownContent, normalizeDisplayMath } from './MarkdownContent.tsx'
+import { MarkdownContent } from './MarkdownContent.tsx'
 import { ModelSettingsDialog } from './ModelSettingsDialog.tsx'
 import {
   type AgentMessage,
@@ -233,34 +233,60 @@ describe('AgentComposer composition hardening', () => {
 })
 
 describe('Markdown hardening', () => {
-  it('preserves fenced, unclosed fenced, tilde, indented and inline code while normalizing display math', () => {
+  it('preserves fenced, unclosed fenced, tilde, indented and inline code while rendering display math', async () => {
     const markdown = [
       '正文 $$x$$ inline 行',
       '$$a+b$$',
       '行内代码 `$$inline$$` 保留',
+      '',
       '```tex',
       '$$block1$$',
       '```',
+      '',
       '~~~~',
       '$$block2$$',
       '~~~~',
+      '',
       '    $$indented$$',
+      '',
       '\t$$tabbed$$',
     ].join('\n')
-    const normalized = normalizeDisplayMath(markdown)
-    expect(normalized).toContain('正文 $$x$$ inline 行')
-    expect(normalized).toContain('$$\na+b\n$$')
-    expect(normalized).toContain('行内代码 `$$inline$$` 保留')
-    expect(normalized).toContain('```tex\n$$block1$$\n```')
-    expect(normalized).toContain('~~~~\n$$block2$$\n~~~~')
-    expect(normalized).toContain('    $$indented$$')
-    expect(normalized).toContain('\t$$tabbed$$')
+    const { container } = render(<MarkdownContent text={markdown} />)
+    await waitFor(() => expect(container.querySelector('.katex-display')).not.toBeNull())
+    expect(container.querySelectorAll('.katex-display')).toHaveLength(1)
+    const codeText = [...container.querySelectorAll('pre code')]
+      .map((node) => node.textContent ?? '')
+      .join('\n')
+    expect(codeText).toContain('$$block1$$')
+    expect(codeText).toContain('$$block2$$')
+    expect(codeText).toContain('$$indented$$')
+    expect(codeText).toContain('$$tabbed$$')
+    const inlineCode = [...container.querySelectorAll('code')].find(
+      (node) => node.textContent === '$$inline$$',
+    )
+    expect(inlineCode).toBeTruthy()
+    expect(inlineCode?.querySelector('.katex')).toBeNull()
+    expect(container.textContent).toContain('正文')
+    expect(container.textContent).toContain('inline 行')
 
-    const streamingFence = '```js\nconst x = 1\n$$notmath$$'
-    expect(normalizeDisplayMath(streamingFence)).toBe(streamingFence)
-    const longerFence = '````\n$$x$$\n```\n$$stillcode$$'
-    expect(normalizeDisplayMath(longerFence)).toBe(longerFence)
-    expect(normalizeDisplayMath('  $$c$$')).toBe('  $$\nc\n  $$')
+    const unclosed = render(<MarkdownContent text={'```js\nconst x = 1\n$$notmath$$'} />)
+    await waitFor(() =>
+      expect(unclosed.container.querySelector('pre code')?.textContent).toContain('$$notmath$$'),
+    )
+    expect(unclosed.container.querySelector('.katex')).toBeNull()
+    cleanup()
+
+    const longerFence = render(
+      <MarkdownContent text={'````\n$$x$$\n```\n$$stillcode$$'} />,
+    )
+    await waitFor(() =>
+      expect(longerFence.container.querySelector('pre code')?.textContent).toContain('$$stillcode$$'),
+    )
+    expect(longerFence.container.querySelector('.katex')).toBeNull()
+    cleanup()
+
+    const indented = render(<MarkdownContent text={'   $$c$$'} />)
+    await waitFor(() => expect(indented.container.querySelector('.katex-display')).not.toBeNull())
   })
 
   it('keeps $$ inside code fences literal when rendering and renders body math', async () => {
@@ -720,7 +746,16 @@ describe('ModelSettingsDialog hardening', () => {
         },
       },
     })
+    await waitFor(() =>
+      expect(
+        screen.getByText('已保存当前服务商配置；其他服务商仍有未保存草稿'),
+      ).toBeVisible(),
+    )
+    expect(useShell.getState().settingsOpen).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await waitFor(() => expect(useShell.getState().settingsOpen).toBe(false))
+    expect(document.body.innerHTML).not.toContain(secret)
+    expect(document.body.innerHTML).not.toContain('sk-openai-typed')
 
     act(() => useShell.setState({ settingsOpen: true }))
     await waitFor(() =>

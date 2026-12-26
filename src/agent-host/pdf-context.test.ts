@@ -580,4 +580,3 @@ describe('read_document_context tool and pdf-context worker', () => {
     expect(result.message).toContain('超时')
   }, 20_000)
 })
-

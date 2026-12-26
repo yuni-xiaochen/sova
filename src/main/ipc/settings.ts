@@ -219,6 +219,33 @@ export async function openSettings(
   let current: AppSettings
   let disk: DiskState
   let verifyDisk = false
+  const unconfirmedProviders = new Set<ModelProviderPresetId>()
+  let pendingCommitProviders = new Set<ModelProviderPresetId>()
+  const REMOTE_PROVIDER_IDS: ModelProviderPresetId[] = ['deepseek', 'openai-compatible']
+
+  function markRemoteUnconfirmed(providers: Iterable<ModelProviderPresetId>) {
+    for (const providerId of providers) {
+      if (providerId !== 'fake-agent') unconfirmedProviders.add(providerId)
+    }
+  }
+
+  function markAllRemoteUnconfirmed() {
+    for (const providerId of REMOTE_PROVIDER_IDS) unconfirmedProviders.add(providerId)
+  }
+
+  function markPendingOrAllUnconfirmed() {
+    if (pendingCommitProviders.size > 0) markRemoteUnconfirmed(pendingCommitProviders)
+    else markAllRemoteUnconfirmed()
+  }
+
+  function confirmRemoteProviders(providers?: Iterable<ModelProviderPresetId>) {
+    if (!providers) {
+      unconfirmedProviders.clear()
+      return
+    }
+    for (const providerId of providers) unconfirmedProviders.delete(providerId)
+  }
+
   try {
     const loaded = await load(file)
     current = loaded.settings
@@ -251,7 +278,6 @@ export async function openSettings(
       const reloaded = await load(file)
       publish(reloaded.settings)
       disk = reloaded.disk
-      if (disk.kind !== 'unreadable') verifyDisk = false
       return true
     } catch {
       // Still unreadable (EACCES/EIO): caller must not reconcile or mutate staging rows.
@@ -260,42 +286,59 @@ export async function openSettings(
     }
   }
 
-  async function reconcileCurrentDisk() {
+  type ReconcileOutcome = 'clean' | 'applied' | 'unconfirmed' | 'unavailable'
+
+  async function reconcileDiskHash(hash: string | null): Promise<ReconcileOutcome> {
+    let hadPending = false
+    try {
+      hadPending = await secrets.hasPendingCommit()
+    } catch {
+      markPendingOrAllUnconfirmed()
+      return 'unconfirmed'
+    }
+    let reconciled = false
+    try {
+      reconciled = await secrets.reconcile(hash)
+    } catch {
+      markPendingOrAllUnconfirmed()
+      return 'unconfirmed'
+    }
+    if (reconciled) {
+      confirmRemoteProviders()
+      pendingCommitProviders = new Set()
+      return 'applied'
+    }
+    if (hadPending) {
+      // A staged commit exists for a different settings hash and was discarded:
+      // its secret updates were never confirmed, so remote credentials stay fail-closed.
+      markPendingOrAllUnconfirmed()
+      pendingCommitProviders = new Set()
+      return 'unconfirmed'
+    }
+    return 'clean'
+  }
+
+  async function reconcileCurrentDisk(): Promise<ReconcileOutcome> {
     const value = reconcileValue(disk)
-    if (value === undefined) return false
-    return secrets.reconcile(value)
+    if (value === undefined) return 'unavailable'
+    return reconcileDiskHash(value)
   }
 
   async function prepareRead(): Promise<boolean> {
-    const requiredVerification = verifyDisk
     if (disk.kind === 'unreadable' || verifyDisk) {
       if (!(await recoverDisk(true))) return false
-      let reconciled = false
-      try {
-        reconciled = await reconcileCurrentDisk()
-      } catch (error) {
-        if (requiredVerification) verifyDisk = true
-        throw error
-      }
-      if (requiredVerification && !reconciled) {
-        // Finalizing a staged secret commit failed and cannot be confirmed: fail closed.
-        verifyDisk = true
-        return false
-      }
-      return true
+      verifyDisk = false
     }
-    await reconcileCurrentDisk()
-    return true
+    const outcome = await reconcileCurrentDisk()
+    if (outcome === 'applied') return true
+    if (outcome === 'unconfirmed' || outcome === 'unavailable') return false
+    return unconfirmedProviders.size === 0
   }
 
   if (disk.kind !== 'unreadable') {
     const value = reconcileValue(disk) ?? null
-    const initial = enqueue(() =>
-      Promise.resolve()
-        .then(() => secrets.reconcile(value))
-        .catch(() => false),
-    )
-    await Promise.race([initial.then(() => undefined, () => undefined), delay(400)])
+    const initial = enqueue(() => reconcileDiskHash(value))
+    await Promise.race([initial.then(() => undefined, () => undefined), delay(1500)])
   }
 
   let draining = false
@@ -343,6 +386,7 @@ export async function openSettings(
           if (!(await recoverDisk(true))) {
             throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read settings' })
           }
+          verifyDisk = false
           // Replay or discard a prior staged secret commit before any new write.
           await reconcileCurrentDisk()
           const beforeIds = new Set(await secrets.list())
@@ -362,7 +406,13 @@ export async function openSettings(
           await writeFile(tmpFile, nextJson, 'utf8')
           try {
             await secrets.stageCommit(nextHash, commitId, ops)
+            pendingCommitProviders = new Set(
+              ops
+                .map((op) => op.providerId)
+                .filter((id): id is ModelProviderPresetId => id !== 'fake-agent'),
+            )
           } catch (error) {
+            pendingCommitProviders = new Set()
             await unlink(tmpFile).catch(() => {})
             throw error
           }
@@ -376,6 +426,7 @@ export async function openSettings(
             } catch {
               // A stale staging row is harmless; startup reconcile will discard it.
             }
+            pendingCommitProviders = new Set()
             throw error
           }
           disk = { kind: 'readable', hash: nextHash }
@@ -387,13 +438,21 @@ export async function openSettings(
             finalized = false
           }
           if (!finalized) {
+            // Fail closed immediately even if reconcile later throws or cannot confirm.
+            markRemoteUnconfirmed(pendingCommitProviders)
             try {
               finalized = await secrets.reconcile(nextHash)
             } catch {
               finalized = false
             }
           }
-          verifyDisk = !finalized
+          if (finalized) {
+            confirmRemoteProviders(pendingCommitProviders)
+          } else {
+            markRemoteUnconfirmed(pendingCommitProviders)
+            verifyDisk = true
+          }
+          pendingCommitProviders = new Set()
           if (!finalized) {
             throw new RequestError({
               code: 'STORAGE_ERROR',
@@ -444,7 +503,16 @@ export async function openSettings(
         try {
           const consistent = await prepareRead()
           const active = current.activeProvider
-          if (!consistent && active !== 'fake-agent') {
+          if (
+            !consistent &&
+            active !== 'fake-agent'
+          ) {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Provider credentials are not verified',
+            })
+          }
+          if (active !== 'fake-agent' && unconfirmedProviders.has(active)) {
             throw new RequestError({
               code: 'STORAGE_ERROR',
               message: 'Provider credentials are not verified',

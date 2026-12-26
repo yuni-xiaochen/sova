@@ -1,6 +1,6 @@
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStreamEvent, AgentTurnRequest } from '../shared/agent.ts'
 import { PiAgentProvider } from './pi-provider.ts'
 import type { AgentToolStorage } from './tools.ts'
@@ -8,6 +8,7 @@ import type { AgentToolStorage } from './tools.ts'
 const servers: Array<() => Promise<void>> = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const close of servers.splice(0)) await close()
 })
 
@@ -343,6 +344,137 @@ describe('OpenAI-compatible transport termination verification', () => {
     expect(JSON.stringify(history)).toContain('新问题')
     expect(JSON.stringify(history)).not.toContain('做卡片')
   }, 20_000)
+
+  it('rejects a tool call continuation without an index before executing tools or writing history', async () => {
+    const server = await startMockServer((_request, response, index) => {
+      if (index === 0) {
+        sendSse(response, [
+          chunk({ role: 'assistant' }),
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call-truncated-index',
+                type: 'function',
+                function: {
+                  name: 'create_knowledge_card',
+                  arguments: '{"title":"卡片","body":"正文',
+                },
+              },
+            ],
+          }),
+          chunk({
+            tool_calls: [{ function: { arguments: '"}' } }],
+          }),
+          chunk({}, 'tool_calls'),
+        ])
+        return
+      }
+      sendSse(response, [chunk({ role: 'assistant', content: '恢复成功' }), chunk({}, 'stop')])
+    })
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const events = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'missing-index', turnId: 'missing-index', prompt: '做卡片' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(events.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'turn.completed' ||
+          event.type === 'card.suggested' ||
+          event.type === 'tool.completed',
+      ),
+    ).toBe(false)
+    expect(server.requests).toHaveLength(1)
+
+    const recovered = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'missing-index', turnId: 'next-turn', prompt: '新问题' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(recovered.at(-1)?.type).toBe('turn.completed')
+    const history = server.requests[1]!.body.messages.filter((message) => message.role !== 'system')
+    expect(history).toHaveLength(1)
+    expect(JSON.stringify(history)).toContain('新问题')
+    expect(JSON.stringify(history)).not.toContain('做卡片')
+  }, 20_000)
+
+  it('rejects bare malformed lines mixed into otherwise valid SSE chunks', async () => {
+    const server = await startMockServer((_request, response, index) => {
+      if (index === 0) {
+        startSse(response)
+        writeChunk(response, chunk({ role: 'assistant', content: '有效文本' }))
+        response.write('not-an-sse-field\n\n')
+        writeChunk(response, chunk({}, 'stop'))
+        response.write('data: [DONE]\n\n')
+        response.end()
+        return
+      }
+      sendSse(response, [chunk({ role: 'assistant', content: '恢复成功' }), chunk({}, 'stop')])
+    })
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const events = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'bare-garbage', turnId: 'bare-garbage', prompt: '第一个问题' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(events.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(events.some((event) => event.type === 'turn.completed')).toBe(false)
+    expect(server.requests).toHaveLength(1)
+
+    const recovered = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'bare-garbage', turnId: 'next-turn', prompt: '第二个问题' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(recovered.at(-1)?.type).toBe('turn.completed')
+    const history = server.requests[1]!.body.messages.filter((message) => message.role !== 'system')
+    expect(history).toHaveLength(1)
+    expect(JSON.stringify(history)).toContain('第二个问题')
+    expect(JSON.stringify(history)).not.toContain('第一个问题')
+  }, 20_000)
+
+  it('never forwards truncated malformed SSE payloads to the SDK or logs raw frames', async () => {
+    const secret = 'sk-truncated-raw-secret'
+    const server = await startMockServer((_request, response) => {
+      startSse(response)
+      writeChunk(response, chunk({ role: 'assistant', content: '前缀' }))
+      response.write(
+        `data: {"id":"chatcmpl-bad","choices":[{"index":0,"delta":{"content":"${secret}`,
+      )
+      response.end()
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const events = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'truncated-raw', turnId: 'truncated-raw' }),
+        undefined,
+        turnOptions(server.url, 'sk-guard-key'),
+      ),
+    )
+    expect(events.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+    expect(events.some((event) => event.type === 'turn.completed')).toBe(false)
+    expect(consoleError).not.toHaveBeenCalled()
+    expect(consoleWarn).not.toHaveBeenCalled()
+    const output = JSON.stringify({
+      events,
+      logs: [...consoleError.mock.calls, ...consoleWarn.mock.calls],
+    })
+    expect(output).not.toContain(secret)
+    expect(output).not.toContain('chatcmpl-bad')
+  }, 20_000)
 })
 
 describe('Current-turn secret echo redaction', () => {
@@ -551,5 +683,79 @@ describe('Current-turn secret echo redaction', () => {
     const history = server.requests[2]!.body.messages.filter((message) => message.role !== 'system')
     expect(JSON.stringify(history)).not.toContain(secret)
     expect(JSON.stringify(history)).toContain('[redacted]')
+  }, 20_000)
+
+  it('drops reasoning_details signatures from tool loops and gateway switches without leaking the secret', async () => {
+    const secret = 'sk-signature-secret-777'
+    const source = await startMockServer((_request, response, index) => {
+      if (index === 0) {
+        sendSse(response, [
+          chunk({ role: 'assistant' }),
+          chunk({ content: `思考 ${secret}` }),
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call-reasoning',
+                type: 'function',
+                function: {
+                  name: 'create_knowledge_card',
+                  arguments: JSON.stringify({ title: `卡片 ${secret}`, body: '正文' }),
+                },
+              },
+            ],
+            reasoning_details: [
+              {
+                type: 'reasoning.encrypted',
+                id: 'call-reasoning',
+                data: `encrypted-signature-${secret}`,
+              },
+            ],
+          }),
+          chunk({}, 'tool_calls'),
+        ])
+        return
+      }
+      sendSse(response, [
+        chunk({ role: 'assistant', content: `完成 ${secret}` }),
+        chunk({}, 'stop'),
+      ])
+    })
+    const target = await startMockServer((_request, response) => {
+      sendSse(response, [
+        chunk({ role: 'assistant', content: '新网关回答' }),
+        chunk({}, 'stop'),
+      ])
+    })
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    const events = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'session-signature', turnId: 'turn-signature', prompt: '整理卡片' }),
+        undefined,
+        turnOptions(source.url, secret),
+      ),
+    )
+    expect(events.at(-1)?.type).toBe('turn.completed')
+    expect(JSON.stringify(events)).not.toContain(secret)
+    expect(source.requests).toHaveLength(2)
+    expect(JSON.stringify(source.requests[1]!.body)).not.toContain(secret)
+    expect(JSON.stringify(source.requests[1]!.body)).not.toContain('reasoning_details')
+
+    const switched = await collect(
+      provider.streamTurn(
+        turnRequest({ sessionId: 'session-signature', turnId: 'turn-switch', prompt: '继续' }),
+        undefined,
+        turnOptions(target.url, secret),
+      ),
+    )
+    expect(switched.at(-1)?.type).toBe('turn.completed')
+    expect(target.requests).toHaveLength(1)
+    const switchedBody = JSON.stringify(target.requests[0]!.body)
+    expect(switchedBody).not.toContain(secret)
+    expect(switchedBody).not.toContain('reasoning_details')
+    expect(switchedBody).not.toContain('thoughtSignature')
+    expect(switchedBody).not.toContain('textSignature')
+    expect(switchedBody).not.toContain('thinkingSignature')
+    expect(switchedBody).toContain('[redacted]')
   }, 20_000)
 })

@@ -637,4 +637,56 @@ describe('atomic settings and secret commit staging', () => {
     expect(access.activeProvider).toBe('fake-agent')
     expect('apiKey' in access).toBe(false)
   })
+
+  it('keeps remote provider access fail-closed after a mismatched pending commit and a later theme update', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    let armed = false
+    let broken = true
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    const settings = await openSettings(dir, undefined, { cipher, secrets: crashingStore })
+    await expectCode(
+      () =>
+        settings.update({
+          activeProvider: 'deepseek',
+          providers: {
+            deepseek: {
+              apiKey: 'sk-unconfirmed',
+              baseUrl: 'http://new.example/v1',
+              model: 'new-model',
+            },
+          },
+        }),
+      'STORAGE_ERROR',
+    )
+    const db = new Database(join(dir, 'sova.db'))
+    try {
+      db.prepare('UPDATE pending_secret_commits SET settings_hash = ? WHERE id = 1').run('mismatch')
+    } finally {
+      db.close()
+    }
+    broken = false
+    await settings.update({ theme: 'dark' })
+    expect(settings.getTheme()).toBe('dark')
+    // A normal (non-secret) settings write must never clear unconfirmed remote credentials.
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+    await settings.update({ theme: 'light' })
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+  })
 })

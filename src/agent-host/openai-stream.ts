@@ -33,20 +33,20 @@ const ZERO_USAGE: AssistantMessage['usage'] = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 }
 
-function inspectChunk(value: unknown, state: SseVerificationState) {
-  if (!value || typeof value !== 'object') return
+function inspectChunk(value: unknown, state: SseVerificationState): boolean {
+  if (!value || typeof value !== 'object') return false
   const choices = (value as { choices?: unknown }).choices
   // Pi SDK consumes only choices[0]; termination/content signals elsewhere are ignored.
-  if (!Array.isArray(choices) || choices.length === 0) return
+  if (!Array.isArray(choices) || choices.length === 0) return true
   const choice = choices[0]
-  if (!choice || typeof choice !== 'object') return
+  if (!choice || typeof choice !== 'object') return true
   const finish = (choice as { finish_reason?: unknown }).finish_reason
   if (typeof finish === 'string' && finish.length > 0) {
     state.sawFinishReason = true
     state.finishReason = finish
   }
   const delta = (choice as { delta?: unknown }).delta
-  if (!delta || typeof delta !== 'object') return
+  if (!delta || typeof delta !== 'object') return true
   const record = delta as Record<string, unknown>
   if (typeof record.content === 'string' && record.content.length > 0) {
     state.sawContent = true
@@ -58,14 +58,20 @@ function inspectChunk(value: unknown, state: SseVerificationState) {
       state.sawContent = true
     }
   }
-  if (Array.isArray(record.tool_calls)) {
+  if (record.tool_calls !== undefined && record.tool_calls !== null) {
+    if (!Array.isArray(record.tool_calls)) return false
     for (const raw of record.tool_calls) {
-      if (!raw || typeof raw !== 'object') continue
+      if (!raw || typeof raw !== 'object') return false
       const tool = raw as { index?: unknown; id?: unknown; function?: unknown }
-      const index =
-        typeof tool.index === 'number' && Number.isInteger(tool.index) && tool.index >= 0
-          ? tool.index
-          : 0
+      if (
+        typeof tool.index !== 'number' ||
+        !Number.isSafeInteger(tool.index) ||
+        tool.index < 0
+      ) {
+        // Every tool call delta must identify its slot; never guess index 0.
+        return false
+      }
+      const index = tool.index
       let entry = state.toolCalls.get(index)
       if (!entry) {
         entry = { id: '', name: '', arguments: '' }
@@ -81,76 +87,158 @@ function inspectChunk(value: unknown, state: SseVerificationState) {
       }
     }
   }
+  return true
+}
+
+function takeLine(buffer: string): { line: string; rest: string } | undefined {
+  for (let i = 0; i < buffer.length; i++) {
+    const char = buffer[i]
+    if (char === '\n') return { line: buffer.slice(0, i), rest: buffer.slice(i + 1) }
+    if (char === '\r') {
+      if (i + 1 >= buffer.length) return undefined
+      return {
+        line: buffer.slice(0, i),
+        rest: buffer.slice(buffer[i + 1] === '\n' ? i + 2 : i + 1),
+      }
+    }
+  }
+  return undefined
 }
 
 function observeSseStream(
   body: ReadableStream<Uint8Array>,
   state: SseVerificationState,
 ): ReadableStream<Uint8Array> {
+  const reader = body.getReader()
   const decoder = new TextDecoder()
-  let textBuffer = ''
+  const encoder = new TextEncoder()
+  let lineBuffer = ''
+  let rawEvent = ''
   let dataLines: string[] = []
-  const dispatch = () => {
-    if (dataLines.length === 0) return
-    const payload = dataLines.join('\n').trim()
-    dataLines = []
-    if (!payload) return
-    if (payload === '[DONE]') {
-      state.sawDone = true
-      return
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(payload)
-    } catch {
-      state.malformed = true
-      return
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      state.malformed = true
-      return
-    }
-    inspectChunk(parsed, state)
-  }
-  const processLine = (rawLine: string) => {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-    if (line === '') {
-      dispatch()
-      return
-    }
-    if (line.startsWith(':')) return
-    const colon = line.indexOf(':')
-    const field = colon === -1 ? line : line.slice(0, colon)
-    let value = colon === -1 ? '' : line.slice(colon + 1)
-    if (value.startsWith(' ')) value = value.slice(1)
-    if (field === 'data') dataLines.push(value)
-  }
-  const consumeText = (chunk: string) => {
-    textBuffer += chunk
-    let newline = textBuffer.indexOf('\n')
-    while (newline !== -1) {
-      const line = textBuffer.slice(0, newline)
-      textBuffer = textBuffer.slice(newline + 1)
-      processLine(line)
-      newline = textBuffer.indexOf('\n')
-    }
-  }
-  return body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        consumeText(decoder.decode(chunk, { stream: true }))
-        controller.enqueue(chunk)
-      },
-      flush() {
-        consumeText(decoder.decode())
-        if (textBuffer.length > 0) {
-          processLine(textBuffer)
-          textBuffer = ''
+  let failed = false
+  let done = false
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (failed || done) return
+      let enqueued = false
+
+      const fail = () => {
+        if (failed) return
+        failed = true
+        state.malformed = true
+        controller.error(new Error('Malformed SSE payload'))
+        void reader.cancel().catch(() => {})
+      }
+
+      const processLine = (line: string): void => {
+        if (line === '') {
+          // Event boundary: validate before anything is handed to the OpenAI SDK.
+          if (rawEvent.length === 0 && dataLines.length === 0) return
+          if (dataLines.length > 0) {
+            const payload = dataLines.join('\n').trim()
+            if (payload) {
+              if (payload === '[DONE]') {
+                state.sawDone = true
+              } else {
+                let parsed: unknown
+                try {
+                  parsed = JSON.parse(payload)
+                } catch {
+                  fail()
+                  return
+                }
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                  fail()
+                  return
+                }
+                if (!inspectChunk(parsed, state)) {
+                  fail()
+                  return
+                }
+              }
+            }
+          }
+          const bytes = encoder.encode(rawEvent + '\n')
+          rawEvent = ''
+          dataLines = []
+          if (bytes.length > 0) {
+            controller.enqueue(bytes)
+            enqueued = true
+          }
+          return
         }
-        dispatch()
-      },
-    }),
-  )
+        if (line.startsWith(':')) {
+          rawEvent += line + '\n'
+          return
+        }
+        const colon = line.indexOf(':')
+        const field = colon === -1 ? line : line.slice(0, colon)
+        let value = colon === -1 ? '' : line.slice(colon + 1)
+        if (value.startsWith(' ')) value = value.slice(1)
+        if (field !== 'data' && field !== 'event' && field !== 'id' && field !== 'retry') {
+          fail()
+          return
+        }
+        rawEvent += line + '\n'
+        if (field === 'data') dataLines.push(value)
+      }
+
+      const processBufferedLines = () => {
+        while (!failed && !enqueued) {
+          const next = takeLine(lineBuffer)
+          if (!next) break
+          lineBuffer = next.rest
+          processLine(next.line)
+        }
+      }
+
+      while (!enqueued && !failed && !done) {
+        processBufferedLines()
+        if (enqueued || failed) return
+        let chunk: ReadableStreamReadResult<Uint8Array>
+        try {
+          chunk = await reader.read()
+        } catch (error) {
+          if (failed) return
+          failed = true
+          controller.error(error instanceof Error ? error : new Error(String(error)))
+          return
+        }
+        if (chunk.done) {
+          done = true
+          lineBuffer += decoder.decode()
+          while (lineBuffer.length > 0 && !failed) {
+            const next = takeLine(lineBuffer)
+            if (next) {
+              lineBuffer = next.rest
+              processLine(next.line)
+            } else if (lineBuffer.endsWith('\r')) {
+              const line = lineBuffer.slice(0, -1)
+              lineBuffer = ''
+              processLine(line)
+            } else {
+              const line = lineBuffer
+              lineBuffer = ''
+              processLine(line)
+            }
+          }
+          if (!failed) {
+            processLine('')
+          }
+          if (!failed) {
+            controller.close()
+          }
+          return
+        }
+        lineBuffer += decoder.decode(chunk.value, { stream: true })
+      }
+    },
+    cancel(reason) {
+      done = true
+      return reader.cancel(reason).catch(() => undefined)
+    },
+  })
 }
 
 export function describeSseFailure(

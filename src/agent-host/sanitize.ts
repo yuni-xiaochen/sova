@@ -1,4 +1,12 @@
-import type { Message } from '@mariozechner/pi-ai'
+import type {
+  AssistantMessage,
+  ImageContent,
+  Message,
+  TextContent,
+  ThinkingContent,
+  ToolCall,
+  ToolResultMessage,
+} from '@mariozechner/pi-ai'
 import type { AgentStreamEvent } from '../shared/agent.ts'
 import { redactSecretText, redactSecretValue } from './redaction.ts'
 import { isAgentToolName } from './roles.ts'
@@ -96,52 +104,102 @@ export function sanitizeHistoryMessages(messages: Message[], secret?: string): M
     }
     return mapped
   }
-  return messages.map((message) => {
+  const sanitizeText = (item: TextContent): TextContent => ({
+    type: 'text',
+    text: redact(item.text),
+  })
+  const sanitizeImage = (item: ImageContent): ImageContent => ({
+    type: 'image',
+    data: item.data,
+    mimeType: item.mimeType,
+  })
+  return messages.map((message): Message => {
     if (message.role === 'user') {
       const content =
         typeof message.content === 'string'
           ? redact(message.content)
-          : Array.isArray(message.content)
-            ? message.content.map((item) =>
-                item.type === 'text' ? { ...item, text: redact(item.text) } : item,
-              )
-            : message.content
-      return { ...message, content }
+          : message.content.flatMap((item): (TextContent | ImageContent)[] => {
+              if (item.type === 'text') return [sanitizeText(item)]
+              if (item.type === 'image') return [sanitizeImage(item)]
+              return []
+            })
+      return { role: 'user', content, timestamp: message.timestamp }
     }
     if (message.role === 'assistant') {
-      const content = message.content.map((item) => {
-        if (item.type === 'text') return { ...item, text: redact(item.text) }
-        if (item.type === 'thinking') return { ...item, thinking: redact(item.thinking) }
-        if (item.type === 'toolCall') {
+      const content: (TextContent | ThinkingContent | ToolCall)[] = []
+      for (const item of message.content) {
+        if (item.type === 'text') {
+          content.push(sanitizeText(item))
+        } else if (item.type === 'thinking') {
+          content.push({
+            type: 'thinking',
+            thinking: redact(item.thinking),
+            ...(item.redacted === true ? { redacted: true } : {}),
+          })
+        } else if (item.type === 'toolCall') {
           const name = isAgentToolName(item.name) ? item.name : 'unknown_tool'
-          return {
-            ...item,
+          content.push({
+            type: 'toolCall',
             id: safeToolId(item.id),
             name,
             arguments: sanitizeToolArguments(name, item.arguments, redact),
-          }
+          })
         }
-        return item
-      })
-      return {
-        ...message,
+      }
+      const diagnostics = message.diagnostics?.map((diagnostic) => ({
+        type: diagnostic.type,
+        timestamp: diagnostic.timestamp,
+        ...(diagnostic.error
+          ? {
+              error: {
+                ...(diagnostic.error.name !== undefined ? { name: diagnostic.error.name } : {}),
+                message: redact(diagnostic.error.message),
+                ...(diagnostic.error.stack !== undefined
+                  ? { stack: redact(diagnostic.error.stack) }
+                  : {}),
+                ...(diagnostic.error.code !== undefined ? { code: diagnostic.error.code } : {}),
+              },
+            }
+          : {}),
+        ...(diagnostic.details !== undefined
+          ? { details: redactSecretValue(diagnostic.details, secret) }
+          : {}),
+      }))
+      const sanitized: AssistantMessage = {
+        role: 'assistant',
         content,
+        api: message.api,
+        provider: message.provider,
+        model: message.model,
+        ...(message.responseModel !== undefined ? { responseModel: message.responseModel } : {}),
+        ...(message.responseId !== undefined ? { responseId: message.responseId } : {}),
+        ...(diagnostics !== undefined ? { diagnostics } : {}),
+        usage: message.usage,
+        stopReason: message.stopReason,
         ...(message.errorMessage !== undefined
           ? { errorMessage: redact(message.errorMessage) }
           : {}),
+        timestamp: message.timestamp,
       }
+      return sanitized
     }
     const toolName = isAgentToolName(message.toolName) ? message.toolName : 'unknown_tool'
-    return {
-      ...message,
+    const content = message.content.flatMap((item): (TextContent | ImageContent)[] => {
+      if (item.type === 'text') return [sanitizeText(item)]
+      if (item.type === 'image') return [sanitizeImage(item)]
+      return []
+    })
+    const sanitized: ToolResultMessage = {
+      role: 'toolResult',
       toolCallId: safeToolId(message.toolCallId),
       toolName,
-      content: message.content.map((item) =>
-        item.type === 'text' ? { ...item, text: redact(item.text) } : item,
-      ),
+      content,
       ...(message.details !== undefined
         ? { details: redactSecretValue(message.details, secret) }
         : {}),
+      isError: message.isError,
+      timestamp: message.timestamp,
     }
+    return sanitized
   })
 }
