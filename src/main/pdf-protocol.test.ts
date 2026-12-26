@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { symlink, writeFile, mkdir, rename } from 'node:fs/promises'
+import { createFileVerifier, hashDocument } from './pdf-file.ts'
 import { createReadStream } from 'node:fs'
 import { once } from 'node:events'
 import { join } from 'node:path'
@@ -12,7 +15,11 @@ async function setup() {
   const getDocumentFile = vi.fn(async (id: string) =>
     id === 'unknown'
       ? null
-      : { id, contentHash: 'hash', filePath: id === 'book-1' ? path : join(dir, id + '.pdf') },
+      : {
+          id,
+          contentHash: createHash('sha256').update(bytes).digest('hex'),
+          filePath: id === 'book-1' ? path : join(dir, id + '.pdf'),
+        },
   )
   return {
     bytes,
@@ -111,4 +118,62 @@ it('limits offline assets to named buckets, file types and a single path compone
   expect(res.status).toBe(200)
   expect(res.headers.get('content-type')).toContain('text/javascript')
   expect(getDocumentFile).not.toHaveBeenCalled()
+})
+
+it('checks the open handle, caches repeated ranges, and rejects replacement or invalid headers', async () => {
+  const { path, bytes, getDocumentFile } = await setup()
+  const hash = vi.fn(hashDocument)
+  const handle = createPdfHandler({ getDocumentFile }, undefined, createFileVerifier(hash))
+  for (const range of ['bytes=0-1', 'bytes=5-10', 'bytes=-2']) {
+    const res = await handle(new Request(url, { headers: { range } }))
+    expect(res.status).toBe(206)
+    await res.arrayBuffer()
+  }
+  expect(hash).toHaveBeenCalledOnce()
+  const changed = Buffer.from(bytes)
+  changed[30] ^= 1
+  await writeFile(path + '.copy', changed)
+  await rename(path + '.copy', path)
+  const check = async () => {
+    const response = await handle(new Request(url))
+    expect(response.status).toBe(409)
+    expect(response.headers.get('X-Sova-Pdf-Error')).toBe('FILE_MODIFIED')
+  }
+  await check()
+  expect(hash).toHaveBeenCalledTimes(2)
+  await writeFile(path, Buffer.concat([bytes, Buffer.from('changed')]))
+  await check()
+  expect(hash).toHaveBeenCalledTimes(3)
+  await writeFile(path, 'not a pdf')
+  await check()
+  expect(hash).toHaveBeenCalledTimes(3)
+})
+
+it('rejects an intermediate junction even when the target PDF hash matches', async () => {
+  const dir = await workspace()
+  const real = join(dir, 'real')
+  await mkdir(real)
+  const { bytes, path } = await writePdf(real, 'book.pdf')
+  const link = join(dir, 'link')
+  await symlink(real, link, process.platform === 'win32' ? 'junction' : 'dir')
+  const check = async (filePath: string) => {
+    const getDocumentFile = async (id: string) => ({
+      id,
+      filePath,
+      contentHash: createHash('sha256').update(bytes).digest('hex'),
+    })
+    const res = await createPdfHandler({ getDocumentFile })(new Request(url))
+    expect(res.headers.get('X-Sova-Pdf-Error')).toBe('FILE_MODIFIED')
+  }
+  await check(join(link, 'book.pdf'))
+  const direct = join(dir, 'link.pdf')
+  try {
+    await symlink(path, direct, 'file')
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM')
+      throw error
+    // Unprivileged Windows accounts can still create a real terminal reparse point.
+    await symlink(real, direct, 'junction')
+  }
+  await check(direct)
 })

@@ -69,7 +69,7 @@ function Pages({
     const dest = Math.max(1, Math.min(page, count))
     setFlash({
       ...pending,
-      rects: pending.rects ?? mark?.anchor.rects,
+      rects: pending.rects ?? pending.target.anchor.rects ?? mark?.anchor.rects,
       target: { ...pending.target, anchor: { ...pending.target.anchor, page: dest } },
     })
     navigate(dest)

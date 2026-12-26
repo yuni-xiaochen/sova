@@ -68,6 +68,28 @@ function FlashFocusLayer({
   )
 }
 
+// PDF.js shares page proxies. Keep a lease until both the canvas and the
+// text task settle, including when a new zoom or StrictMode pass starts first.
+const consumers = new WeakMap<PDFDocumentProxy, Map<number, number>>()
+
+function acquirePage(pdf: PDFDocumentProxy, page: number) {
+  const refs = consumers.get(pdf) ?? new Map<number, number>()
+  consumers.set(pdf, refs)
+  refs.set(page, (refs.get(page) ?? 0) + 1)
+  const proxy = pdf.getPage(page)
+  async function release(canvas?: Promise<unknown>, text?: Promise<unknown>) {
+    const [result] = await Promise.allSettled([proxy, canvas, text] as const)
+    const remaining = refs.get(page)! - 1
+    if (remaining) {
+      refs.set(page, remaining)
+      return
+    }
+    refs.delete(page)
+    if (result.status === 'fulfilled') result.value.cleanup()
+  }
+  return { proxy, release }
+}
+
 export function PdfPageView({
   top,
   width,
@@ -96,12 +118,14 @@ export function PdfPageView({
     const stale = () => controller.signal.aborted || token !== loadToken.current
     const buffer = canvas.current!
     const container = layer.current!
+    const lease = acquirePage(pdf, page)
+    let textDone: Promise<unknown> | undefined
     let task: RenderTask | undefined
     let text: TextLayer | undefined
     setReady(0)
     setError(false)
     async function paint() {
-      const [proxy, js] = await Promise.all([pdf.getPage(page), loadPdfJs()])
+      const [proxy, js] = await Promise.all([lease.proxy, loadPdfJs()])
       if (stale()) return
       const base = proxy.getViewport({ scale: 1 })
       onMeasure(page, { width: base.width, height: base.height })
@@ -112,7 +136,8 @@ export function PdfPageView({
       container.style.setProperty('--total-scale-factor', String(scale * proxy.userUnit))
       task = proxy.render({ canvas: buffer, viewport, transform: [dpr, 0, 0, dpr, 0, 0] })
       text = new js.TextLayer({ container, viewport, textContentSource: proxy.streamTextContent() })
-      await Promise.all([task.promise, text.render()])
+      textDone = text.render()
+      await Promise.all([task.promise, textDone])
       if (!stale()) setReady(token)
     }
     void paint().catch(() => {
@@ -122,6 +147,7 @@ export function PdfPageView({
       controller.abort()
       task?.cancel()
       text?.cancel()
+      void lease.release(task?.promise, textDone)
       container.replaceChildren()
       buffer.width = buffer.height = 0
     }

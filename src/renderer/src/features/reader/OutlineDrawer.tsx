@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 
@@ -58,7 +58,10 @@ export function OutlineDrawer({
   const [nodes, setNodes] = useState<Outline>()
   const [error, setError] = useState(false)
   const [retry, setRetry] = useState(0)
-  useEffect(() => {
+  const navSeqRef = useRef(0)
+  useLayoutEffect(() => {
+    setNodes(undefined)
+    setError(false)
     let active = true
     pdf.getOutline().then(
       (outline) => {
@@ -69,17 +72,20 @@ export function OutlineDrawer({
       },
     )
     return () => {
+      navSeqRef.current++
       active = false
     }
   }, [pdf, retry])
   async function visit(node: Outline[number]) {
+    const seq = ++navSeqRef.current
     try {
       const dest = typeof node.dest === 'string' ? await pdf.getDestination(node.dest) : node.dest
+      if (seq !== navSeqRef.current) return
       if (!dest) throw new Error()
       const index = typeof dest[0] === 'number' ? dest[0] : await pdf.getPageIndex(dest[0])
-      onJump(index + 1)
+      if (seq === navSeqRef.current) onJump(index + 1)
     } catch {
-      setError(true)
+      if (seq === navSeqRef.current) setError(true)
     }
   }
   return (

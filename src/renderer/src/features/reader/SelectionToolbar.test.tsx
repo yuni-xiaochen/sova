@@ -33,8 +33,16 @@ it('offers four colors and actions, supports edit and dismiss', () => {
   ])
   const remove = vi.fn()
   rerender(<SelectionToolbar {...props} onDelete={remove} />)
-  expect(screen.queryByText('推导公式')).toBeNull()
-  fireEvent.click(screen.getByText('删除高亮'))
+  props.onAction.mockClear()
+  props.onColor.mockClear()
+  screen.getAllByRole('button').forEach((button) => fireEvent.click(button))
+  expect(props.onColor.mock.calls.flat()).toEqual(['yellow', 'indigo', 'green', 'rose'])
+  expect(props.onAction.mock.calls.flat()).toEqual([
+    'explain',
+    'derive-formula',
+    'example',
+    'save-card',
+  ])
   expect(remove).toHaveBeenCalledOnce()
   fireEvent.keyDown(document, { key: 'Escape' })
   fireEvent.pointerDown(document.body)

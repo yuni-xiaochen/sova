@@ -107,14 +107,11 @@ export function SelectionToolbar({
           </button>
         ))}
       </div>
-      {actions.map(
-        ([action, label]) =>
-          (!onDelete || action === 'explain' || action === 'save-card') && (
-            <button key={action} className="control px-2" onClick={() => onAction(action)}>
-              {label}
-            </button>
-          ),
-      )}
+      {actions.map(([action, label]) => (
+        <button key={action} className="control px-2" onClick={() => onAction(action)}>
+          {label}
+        </button>
+      ))}
       {onDelete && (
         <button className="control px-2" onClick={onDelete}>
           删除高亮

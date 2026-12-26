@@ -15,38 +15,68 @@ let shared: ReturnType<typeof createWorker> | undefined
 async function createWorker(pdf: PdfModule) {
   const response = await fetch(assets + 'worker/pdf.worker.min.mjs')
   if (!response.ok) throw new Error('WORKER')
-  const url = URL.createObjectURL(await response.blob())
+  // A browser Worker exposes no reliable exit event. Probe the event loop too,
+  // so a silently closed port cannot leave the next page pending indefinitely.
+  const ping = `self.addEventListener('message', e => {
+    if (e.data === 'sova:ping') {
+      e.stopImmediatePropagation()
+      self.postMessage('sova:pong')
+    }
+  })\n`
+  const url = URL.createObjectURL(
+    new Blob([ping, await response.blob()], { type: 'text/javascript' }),
+  )
   try {
     const port = new Worker(url, { type: 'module' })
     const worker = pdf.PDFWorker.create({ port })
     const lifetime = new AbortController()
-    port.addEventListener(
-      'error',
-      () => {
-        shared = undefined
-        lifetime.abort(new Error('WORKER'))
-        worker.destroy()
-        port.terminate()
-      },
-      { once: true },
-    )
-    return { worker, signal: lifetime.signal }
+    let awaiting = false
+    const probe = window.setInterval(() => {
+      if (document.hidden) {
+        awaiting = false
+        return
+      }
+      if (awaiting) return crash()
+      awaiting = true
+      try {
+        port.postMessage('sova:ping')
+      } catch {
+        crash()
+      }
+    }, 30000)
+    function crash() {
+      if (lifetime.signal.aborted) return
+      window.clearInterval(probe)
+      shared = undefined
+      lifetime.abort(new Error('WORKER'))
+      worker.destroy()
+      port.terminate()
+    }
+    port.addEventListener('message', (event) => {
+      if (event.data === 'sova:pong') awaiting = false
+    })
+    for (const name of ['error', 'messageerror', 'close', 'exit'])
+      port.addEventListener(name, crash)
+    return { worker, signal: lifetime.signal, clients: 0, retire: crash }
   } finally {
     URL.revokeObjectURL(url)
   }
 }
 
 export const pdfErrors: Record<string, string> = {
+  FILE_MODIFIED: '原文件已被修改或替换，请重新导入。',
+  RANGE: '读取 PDF 分片失败，请检查原文件后重试。',
   FILE_MISSING: '原文件缺失或不可读，请检查文件位置与权限。',
   DOCUMENT_NOT_FOUND: '资料库中找不到此文档。',
   PASSWORD: '此 PDF 已加密，请先解除密码保护。',
   INVALID: 'PDF 文件已损坏或格式无效。',
-  WORKER: '无法启动本地 PDF 引擎。',
+  WORKER: '本地 PDF 引擎异常中断，请重试。',
 }
 
 export async function openPdfDocument(
   documentId: string,
   signal: AbortSignal,
+  onFatalError?: (error: unknown) => void,
 ): Promise<PDFDocumentProxy> {
   const url = 'sova-pdf://doc/' + encodeURIComponent(documentId)
   const head = await fetch(url, { method: 'HEAD', signal })
@@ -75,12 +105,16 @@ export async function openPdfDocument(
           signal: lifetime,
         })
         if (response.status !== 206)
-          throw new Error(response.headers.get('X-Sova-Pdf-Error') ?? 'LOAD')
+          throw new Error(response.headers.get('X-Sova-Pdf-Error') ?? 'RANGE')
         const bytes = new Uint8Array(await response.arrayBuffer())
-        if (bytes.length !== end - begin) throw new Error('INVALID')
+        if (bytes.length !== end - begin) throw new Error('RANGE')
         if (!lifetime.aborted) range.onDataRange(begin, bytes)
       } catch (error) {
+        if (lifetime.aborted) return
         failed.abort(error)
+        // A failed byte request has no completion callback in PDF.js. Retire
+        // its worker when unshared, without interrupting another open book.
+        if (!engine.clients) engine.retire()
       }
     }
   }
@@ -98,18 +132,25 @@ export async function openPdfDocument(
     disableWorkerRendering: true,
     useWorkerFetch: true,
   })
+  engine.clients++
+  let opened = false
   const aborted = new Promise<never>((_, reject) => {
     lifetime.addEventListener(
       'abort',
       () => {
+        engine.clients--
         reject(lifetime.reason)
         void task.destroy().catch(() => {})
+        if (opened && !signal.aborted) onFatalError?.(lifetime.reason)
       },
       { once: true },
     )
   })
   try {
-    return await Promise.race([task.promise, aborted])
+    const proxy = await Promise.race([task.promise, aborted])
+    lifetime.throwIfAborted()
+    opened = true
+    return proxy
   } catch (error) {
     failed.abort(error)
     if (error instanceof pdf.PasswordException) throw new Error('PASSWORD')

@@ -31,13 +31,14 @@ export function useDocument(doc: StudyDocument) {
 
     async function write(page: number, count?: number) {
       try {
+        const version = useShell.getState().snapshotProgress(documentId, page, count)
         const result = await window.sova.invoke('documents.updateProgress', {
           documentId,
           lastReadPage: page,
           ...(count ? { pageCount: count } : {}),
         })
         if (!result.ok) throw new Error()
-        useShell.getState().patchDocument(result.data)
+        useShell.getState().patchDocument(result.data, version)
       } catch {
         if (count) throw new Error('PROGRESS')
         if (active()) setNotice('阅读进度未保存，请重试。')
@@ -58,7 +59,7 @@ export function useDocument(doc: StudyDocument) {
     window.addEventListener('pagehide', flush)
 
     async function open() {
-      const pdf = await openPdfDocument(documentId, controller.signal)
+      const pdf = await openPdfDocument(documentId, controller.signal, fail)
       if (!active()) return
       const page = Math.min(pdf.numPages, Math.max(1, lastReadPage))
       if (pdf.numPages !== pageCount) await write(page, pdf.numPages)
@@ -73,16 +74,23 @@ export function useDocument(doc: StudyDocument) {
       setHighlights(marks.data)
       setLoaded({ pdf, initial: page, base: { width, height } })
     }
-    void open().catch((err) => {
+    function fail(err: unknown) {
       if (!active()) return
       const errors: Record<string, string> = {
         ...pdfErrors,
         MARKS: '无法读取文档高亮。',
         PROGRESS: '无法更新文档页数。',
       }
-      setError(errors[err.message] ?? '无法打开此 PDF，请检查文件后重试。')
+      flush()
+      setLoaded(undefined)
+      setHighlights([])
+      setError(
+        errors[err instanceof Error ? err.message : ''] ?? '无法打开此 PDF，请检查文件后重试。',
+      )
       controller.abort()
-    })
+      loadToken.current++
+    }
+    void open().catch(fail)
     return () => {
       controller.abort()
       loadToken.current++

@@ -1,9 +1,9 @@
 import type { DocumentAnchor } from './document.ts'
 
-export interface CardSourceRef {
-  documentId: string
+// Legacy sources may identify a page without quoting text.
+export interface CardSourceRef extends Omit<DocumentAnchor, 'exactQuote'> {
   documentTitle: string
-  page: number
+  exactQuote?: string
   quote?: string
   highlightId?: string
 }
@@ -31,5 +31,5 @@ export interface StudentProfile {
 
 export interface CitationJumpTarget {
   label: string
-  anchor: Pick<DocumentAnchor, 'documentId' | 'page' | 'exactQuote'>
+  anchor: DocumentAnchor
 }

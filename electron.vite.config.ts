@@ -62,7 +62,7 @@ export default defineConfig({
         apply: 'serve',
         transformIndexHtml(html) {
           return html
-            .replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")
+            .replace(/(script-src [^;]+);/, "$1 'unsafe-inline';")
             .replace(
               "connect-src 'self' sova-pdf:",
               "connect-src 'self' sova-pdf: ws://localhost:* ws://127.0.0.1:*",

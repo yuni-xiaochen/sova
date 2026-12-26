@@ -110,6 +110,7 @@ export class StorageRepository {
     if (!Number.isInteger(source.page) || source.page < 1 || source.page > document.page_count) {
       invalid()
     }
+    if (source.exactQuote !== undefined && typeof source.exactQuote !== 'string') invalid()
     if (source.quote !== undefined && typeof source.quote !== 'string') invalid()
     if (source.highlightId !== undefined) {
       if (typeof source.highlightId !== 'string' || !source.highlightId) invalid()
@@ -176,7 +177,7 @@ export class StorageRepository {
             .prepare(
               `UPDATE cards
                SET source_document_id = NULL, source_document_title = NULL, source_page = NULL,
-                   source_quote = NULL, source_highlight_id = NULL
+                   source_quote = NULL, source_anchor_json = NULL, source_highlight_id = NULL
                WHERE source_document_id IN (SELECT id FROM documents WHERE space_id = ?)`,
             )
             .run(input.spaceId)
@@ -285,7 +286,7 @@ export class StorageRepository {
           .prepare(
             `UPDATE cards
              SET source_document_id = NULL, source_document_title = NULL, source_page = NULL,
-                 source_quote = NULL, source_highlight_id = NULL
+                 source_quote = NULL, source_anchor_json = NULL, source_highlight_id = NULL
              WHERE source_document_id = ?`,
           )
           .run(input.documentId)
@@ -432,9 +433,9 @@ export class StorageRepository {
           .prepare(
             `INSERT INTO cards
               (id, title, body, tags_json, tags_text, source_document_id, source_document_title,
-               source_page, source_quote, source_highlight_id, related_card_ids_json,
+               source_page, source_quote, source_anchor_json, source_highlight_id, related_card_ids_json,
                created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -446,6 +447,7 @@ export class StorageRepository {
             source.documentTitle,
             source.page,
             source.quote,
+            source.anchorJson,
             source.highlightId,
             JSON.stringify(relatedIds),
             now,
@@ -489,6 +491,7 @@ export class StorageRepository {
               documentTitle: row.source_document_title,
               page: row.source_page,
               quote: row.source_quote,
+              anchorJson: row.source_anchor_json,
               highlightId: row.source_highlight_id,
             }
           : sourceColumns(input.source)
@@ -500,7 +503,7 @@ export class StorageRepository {
             `UPDATE cards
              SET title = ?, body = ?, tags_json = ?, tags_text = ?, source_document_id = ?,
                  source_document_title = ?, source_page = ?, source_quote = ?,
-                 source_highlight_id = ?, related_card_ids_json = ?, updated_at = ?
+                 source_anchor_json = ?, source_highlight_id = ?, related_card_ids_json = ?, updated_at = ?
              WHERE id = ?`,
           )
           .run(
@@ -512,6 +515,7 @@ export class StorageRepository {
             source.documentTitle,
             source.page,
             source.quote,
+            source.anchorJson,
             source.highlightId,
             JSON.stringify(relatedIds),
             new Date().toISOString(),

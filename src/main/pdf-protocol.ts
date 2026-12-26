@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
+import { createFileVerifier, documentIdentity } from './pdf-file.ts'
 import type { StorageRpcApi } from './storage/rpc.ts'
 
 export const SOVA_PDF_SCHEME = 'sova-pdf'
@@ -87,6 +88,7 @@ export function fileBody(stream: ReturnType<typeof createReadStream>, signal: Ab
 export function createPdfHandler(
   storage: Pick<StorageRpcApi, 'getDocumentFile'>,
   devOrigin?: string,
+  verify = createFileVerifier(),
 ) {
   return async (request: Request): Promise<Response> => {
     const { method, signal } = request
@@ -112,11 +114,14 @@ export function createPdfHandler(
     const route = parsePdfUrl(request.url)
     if (!route) return error(400)
     const missing = () => error(404, route.kind === 'doc' ? 'FILE_MISSING' : undefined)
+    const modified = () => error(409, 'FILE_MODIFIED')
+    let expected: string | undefined
     let path: string
     if (route.kind === 'doc') {
       const record = await storage.getDocumentFile(route.id).catch(() => undefined)
       if (record === undefined) return error(503)
       if (!record || record.id !== route.id) return error(404, 'DOCUMENT_NOT_FOUND')
+      expected = record.contentHash
       path = resolve(record.filePath)
       if (extname(path).toLowerCase() !== '.pdf') return missing()
       headers.set('Content-Type', 'application/pdf')
@@ -127,10 +132,16 @@ export function createPdfHandler(
       headers.set('Content-Type', mime(route.name))
     }
     try {
-      if (!(await stat(path)).isFile()) return missing()
+      const before = route.kind === 'doc' ? await documentIdentity(path) : await stat(path)
+      if (!before?.isFile()) return route.kind === 'doc' ? modified() : missing()
       const handle = await open(path, 'r')
       let handedOff = false
       try {
+        if (
+          route.kind === 'doc' &&
+          (!expected || !(await verify(path, before, handle, expected, signal)))
+        )
+          return modified()
         const info = await handle.stat()
         if (!info.isFile()) return missing()
         const { size } = info

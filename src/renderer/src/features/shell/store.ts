@@ -42,7 +42,9 @@ interface ShellState {
   dispatchSelectionAction: (event: Omit<SelectionActionEvent, 'id'>) => void
   clearPendingJump: (id: string) => void
   clearPendingSelectionAction: (id: string) => void
-  patchDocument: (doc: StudyDocument) => void
+  progressVersion: ReadonlyMap<string, number>
+  snapshotProgress: (id: string, page: number, count?: number) => number
+  patchDocument: (doc: StudyDocument, version?: number) => void
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
   themeError: boolean
@@ -77,7 +79,22 @@ export const useShell = create<ShellState>((set, get) => ({
   clearPendingJump(id) {
     if (get().pendingJump?.id === id) set({ pendingJump: undefined })
   },
-  patchDocument(doc) {
+  progressVersion: new Map(),
+  snapshotProgress(id, page, count) {
+    const versions = new Map(get().progressVersion)
+    const version = (versions.get(id) ?? 0) + 1
+    versions.set(id, version)
+    set((state) => ({
+      progressVersion: versions,
+      // A failed count correction must be retried on the next open.
+      documents: state.documents.map((doc) =>
+        doc.id === id && count === undefined ? { ...doc, lastReadPage: page } : doc,
+      ),
+    }))
+    return version
+  },
+  patchDocument(doc, version) {
+    if (version !== undefined && get().progressVersion.get(doc.id) !== version) return
     set((state) => ({
       documents: state.documents.map((item) => (item.id === doc.id ? doc : item)),
     }))
@@ -111,7 +128,12 @@ export const useShell = create<ShellState>((set, get) => ({
         if (!list.ok || !list.data.some((item) => item.id === documentId)) throw new Error()
         updated = [
           ...get().documents.filter((item) => item.spaceId !== dest),
-          ...list.data.filter((item) => item.spaceId === dest),
+          ...list.data
+            .filter((item) => item.spaceId === dest)
+            .map((item) => {
+              if (!get().progressVersion.has(item.id)) return item
+              return get().documents.find((doc) => doc.id === item.id) ?? item
+            }),
         ]
       }
       set({

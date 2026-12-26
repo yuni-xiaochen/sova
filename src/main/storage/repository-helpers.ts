@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { CreateHighlightRequest, UpdateDocumentProgressRequest } from '../../shared/ipc.ts'
-import { validPageCount, validRects } from '../ipc/validation.ts'
+import { validAnchorDetails, validPageCount, validRects } from '../ipc/validation.ts'
 import type { Highlight, HighlightColor } from '../../shared/annotation.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from '../../shared/document.ts'
 import type { CardSourceRef, KnowledgeCard } from '../../shared/knowledge.ts'
@@ -60,6 +60,7 @@ export interface CardRow {
   source_document_title: string | null
   source_page: number | null
   source_quote: string | null
+  source_anchor_json: string | null
   source_highlight_id: string | null
   related_card_ids_json: string
   created_at: string
@@ -71,6 +72,7 @@ export interface SourceColumns {
   documentTitle: string | null
   page: number | null
   quote: string | null
+  anchorJson: string | null
   highlightId: string | null
 }
 
@@ -234,6 +236,17 @@ export function mapCard(row: CardRow): KnowledgeCard {
     }
     if (row.source_quote !== null) source.quote = row.source_quote
     if (row.source_highlight_id !== null) source.highlightId = row.source_highlight_id
+    if (row.source_anchor_json) {
+      try {
+        const details: unknown = JSON.parse(row.source_anchor_json)
+        if (validAnchorDetails(details)) {
+          Object.assign(source, details)
+          if (source.quote !== undefined) source.exactQuote = source.quote
+        }
+      } catch {
+        // The legacy document, page and quote remain usable.
+      }
+    }
     card.source = source
   }
   return card
@@ -247,13 +260,20 @@ export function sourceColumns(source: CardSourceRef | undefined | null): SourceC
       page: null,
       quote: null,
       highlightId: null,
+      anchorJson: null,
     }
   }
+  const { prefix, suffix, startOffset, endOffset, rects } = source
+  const details = { prefix, suffix, startOffset, endOffset, rects }
+  if (!validAnchorDetails(details)) invalid()
+  const hasAnchor =
+    source.exactQuote !== undefined || Object.values(details).some((value) => value !== undefined)
   return {
+    anchorJson: hasAnchor ? JSON.stringify(details) : null,
     documentId: source.documentId,
     documentTitle: source.documentTitle,
     page: source.page,
-    quote: source.quote ?? null,
+    quote: source.exactQuote ?? source.quote ?? null,
     highlightId: source.highlightId ?? null,
   }
 }

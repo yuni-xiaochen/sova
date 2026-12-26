@@ -220,9 +220,15 @@ function CardList({ cards }: { cards: KnowledgeCard[] }) {
                   anchor: {
                     documentId: source.documentId,
                     page: source.page,
-                    exactQuote: source.quote ?? '',
+                    exactQuote: source.exactQuote ?? source.quote ?? '',
+                    prefix: source.prefix,
+                    suffix: source.suffix,
+                    startOffset: source.startOffset,
+                    endOffset: source.endOffset,
+                    rects: source.rects,
                   },
                 }}
+                rects={source.rects}
                 highlightId={source.highlightId}
               />
             </div>
@@ -236,28 +242,36 @@ function CardList({ cards }: { cards: KnowledgeCard[] }) {
 function Cards({ documentId, active }: { documentId?: string; active: boolean }) {
   const pending = useShell((s) => s.pendingSelectionAction)
   const [cards, setCards] = useState<KnowledgeCard[]>()
-  const [failure, setFailure] = useState<SelectionActionEvent>()
+  const [failures, setFailures] = useState<SelectionActionEvent[]>([])
+  const saving = useRef(new Set<string>())
+  const [retrying, setRetrying] = useState<Set<string>>(new Set())
   const [error, setError] = useState(false)
   const [revision, refresh] = useState(0)
 
   async function save(event: SelectionActionEvent) {
-    const { anchor, documentTitle, highlightId } = event
+    const { id, anchor, documentTitle, highlightId } = event
+    if (saving.current.has(id)) return
+    saving.current.add(id)
+    setRetrying(new Set(saving.current))
     try {
       const result = await window.sova.invoke('cards.create', {
         title: anchor.exactQuote.trim().slice(0, 48),
         body: anchor.exactQuote,
         source: {
-          documentId: anchor.documentId,
+          ...anchor,
           documentTitle,
-          page: anchor.page,
           quote: anchor.exactQuote,
           highlightId,
         },
       })
       if (!result.ok) throw new Error()
+      setFailures((items) => items.filter((item) => item.id !== id))
       refresh((n) => n + 1)
     } catch {
-      setFailure(event)
+      setFailures((items) => (items.some((item) => item.id === id) ? items : [...items, event]))
+    } finally {
+      saving.current.delete(id)
+      setRetrying(new Set(saving.current))
     }
   }
   useEffect(() => {
@@ -289,19 +303,16 @@ function Cards({ documentId, active }: { documentId?: string; active: boolean })
   }, [documentId, revision, active])
   return (
     <>
-      {failure && (
-        <p role="alert">
-          保存卡片失败
-          <Button
-            onClick={() => {
-              setFailure(undefined)
-              void save(failure)
-            }}
-          >
-            重试
-          </Button>
-        </p>
-      )}
+      {failures
+        .filter((item) => item.anchor.documentId === documentId)
+        .map((failure) => (
+          <p role="alert" key={failure.id}>
+            保存卡片失败「{failure.anchor.exactQuote.slice(0, 48)}」
+            <Button disabled={retrying.has(failure.id)} onClick={() => void save(failure)}>
+              重试
+            </Button>
+          </p>
+        ))}
       {!documentId ? (
         <p>请选择文档</p>
       ) : error ? (

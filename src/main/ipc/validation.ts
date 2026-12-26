@@ -47,37 +47,47 @@ export function validPageCount(value: unknown): value is number {
 
 const unit = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
-const size: Check = (v) => unit(v) && v > 0
+const size: Check = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
 const rect = shape({ x: unit, y: unit, width: size, height: size })
 
 export function validRects(value: unknown): value is NormalizedRect[] {
   if (!Array.isArray(value) || value.length > 200 || Object.keys(value).length !== value.length)
     return false
   for (const r of value) {
-    if (!rect(r) || r.x + r.width > 1.001 || r.y + r.height > 1.001) return false
+    if (!rect(r) || r.x >= 1 || r.y >= 1 || r.x + r.width > 1.001 || r.y + r.height > 1.001)
+      return false
+    const width = Math.min(r.width, 1 - r.x)
+    const height = Math.min(r.height, 1 - r.y)
+    if (!(width * height > 0) || r.x + width <= r.x || r.y + height <= r.y) return false
+    // IPC payloads and decoded storage JSON are owned by this boundary.
+    if (width !== r.width) r.width = width
+    if (height !== r.height) r.height = height
   }
   return true
 }
 
-const anchorFields = shape({
-  documentId: nonempty,
-  page: positive,
-  exactQuote: nonempty,
+const details = {
   prefix: optional(text),
   suffix: optional(text),
   startOffset: optional(natural),
   endOffset: optional(natural),
   rects: optional(validRects),
-})
-const anchor: Check = (value) => {
-  if (!plain(value) || !anchorFields(value)) return false
-  const { startOffset, endOffset } = value
-  return (
-    typeof startOffset !== 'number' || typeof endOffset !== 'number' || startOffset <= endOffset
-  )
 }
+function withDetails(fields: Record<string, Check>): Check {
+  const check = shape({ ...fields, ...details })
+  return (value) => {
+    if (!plain(value) || !check(value)) return false
+    const { startOffset, endOffset } = value
+    return (
+      typeof startOffset !== 'number' || typeof endOffset !== 'number' || startOffset <= endOffset
+    )
+  }
+}
+export const validAnchorDetails = withDetails({})
+const anchor = withDetails({ documentId: nonempty, page: positive, exactQuote: nonempty })
 const color = oneOf('yellow', 'indigo', 'green', 'rose')
-const source = shape({
+const source = withDetails({
+  exactQuote: optional(text),
   documentId: nonempty,
   documentTitle: nonempty,
   page: positive,

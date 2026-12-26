@@ -205,3 +205,67 @@ it('keeps a bounded window of card previews for large collections', async () => 
   expect(screen.getByText('知识点100')).toBeVisible()
   expect(screen.queryByText('知识点0')).toBeNull()
 })
+
+it('isolates failed card actions, locks retries, and preserves second-occurrence geometry', async () => {
+  const anchor = {
+    documentId: 'doc',
+    page: 2,
+    exactQuote: 'abc',
+    prefix: 'abc - ',
+    suffix: '!',
+    startOffset: 6,
+    endOffset: 9,
+    rects: [{ x: 0.61, y: 0.2, width: 0.1, height: 0.05 }],
+  }
+  const source = { ...anchor, quote: 'abc', documentTitle: '代数讲义' }
+  let complete!: () => void
+  let saved = false
+  const create = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = () => {
+            saved = true
+            resolve({ ok: true })
+          }
+        }),
+    )
+  vi.stubGlobal('sova', {
+    on,
+    invoke: async (channel: string, request?: UpdateSettingsRequest) => {
+      if (channel === 'cards.create') return create(request)
+      if (channel === 'cards.list')
+        return { ok: true, data: saved ? [{ id: 'c', title: 'abc', body: 'abc', source }] : [] }
+      return invoke(channel, request)
+    },
+  })
+  await renderShell()
+  act(() =>
+    useShell
+      .getState()
+      .dispatchSelectionAction({
+        action: 'save-card',
+        anchor,
+        surroundingContext: 'abc - abc!',
+        documentTitle: '代数讲义',
+      }),
+  )
+  expect(await screen.findByText(/保存卡片失败.*abc/)).toBeVisible()
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({ source: expect.objectContaining(source) }),
+  )
+  act(() => useShell.setState({ documentId: 'svm', spaceId: 'ml' }))
+  expect(screen.queryByText(/保存卡片失败/)).toBeNull()
+  act(() => useShell.setState({ documentId: 'doc', spaceId: 'space' }))
+  const retry = screen.getByRole('button', { name: '重试' })
+  fireEvent.click(retry)
+  fireEvent.click(retry)
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
+  await act(async () => complete())
+  expect(screen.queryByText(/保存卡片失败/)).toBeNull()
+  fireEvent.click(await screen.findByRole('button', { name: 'P.2' }))
+  expect(useShell.getState().pendingJump).toMatchObject({ target: { anchor }, rects: anchor.rects })
+})
