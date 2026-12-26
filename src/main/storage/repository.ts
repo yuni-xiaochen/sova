@@ -10,8 +10,10 @@ import type {
 } from '../../shared/ipc.ts'
 import type { CardSourceRef, KnowledgeCard } from '../../shared/knowledge.ts'
 import { invalid, RequestError } from '../ipc/result.ts'
+import { matchesDocument } from '../pdf-file.ts'
 import { openDatabase } from './migrations.ts'
 import { inspectPdf } from './pdf-inspect.ts'
+import type { InspectedPdf } from './pdf-inspect.ts'
 import { searchCardsInDb } from './repository-search.ts'
 import type { SecretCommitOp } from './rpc.ts'
 import type { CardRow, DocumentRow, HighlightRow, SpaceRow } from './repository-helpers.ts'
@@ -248,18 +250,46 @@ export class StorageRepository {
             )
           return { document: mapDocument(this.getDocumentRow(id)!), duplicated: false }
         })
-        return insert()
+        const result = insert()
+        if (!result.duplicated || result.document.filePath === inspected.filePath) return result
+        return await this.repointDuplicate(request.spaceId, result.document, inspected)
       } catch (error) {
         if (isUniqueHashViolation(error)) {
           if (!this.getSpaceRow(request.spaceId)) throw notFound('Space not found')
           const raced = this.findDocumentByHash(inspected.contentHash)
-          if (raced) return { document: mapDocument(raced), duplicated: true }
+          if (raced) {
+            const document = mapDocument(raced)
+            if (document.filePath === inspected.filePath) return { document, duplicated: true }
+            return await this.repointDuplicate(request.spaceId, document, inspected)
+          }
         }
         throw error
       }
     } catch (error) {
       throw sanitizeStorageError(error)
     }
+  }
+
+  private async repointDuplicate(
+    spaceId: string,
+    document: StudyDocument,
+    inspected: InspectedPdf,
+  ): Promise<ImportPdfResponse> {
+    // File checks are async, so keep them outside the synchronous SQLite transaction.
+    if (await matchesDocument(document.filePath, inspected.contentHash)) {
+      if (!this.getSpaceRow(spaceId)) throw notFound('Space not found')
+      return { document, duplicated: true }
+    }
+    const repoint = this.db.transaction((): StudyDocument => {
+      if (!this.getSpaceRow(spaceId)) throw notFound('Space not found')
+      this.db
+        .prepare('UPDATE documents SET file_path = ?, updated_at = ? WHERE id = ?')
+        .run(inspected.filePath, new Date().toISOString(), document.id)
+      const updated = this.getDocumentRow(document.id)
+      if (!updated) throw notFound('Document not found')
+      return mapDocument(updated)
+    })
+    return { document: repoint(), duplicated: true }
   }
 
   getDocumentFile(id: string) {

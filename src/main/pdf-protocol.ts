@@ -114,6 +114,7 @@ export function createPdfHandler(
     const route = parsePdfUrl(request.url)
     if (!route) return error(400)
     const missing = () => error(404, route.kind === 'doc' ? 'FILE_MISSING' : undefined)
+    const invalid = () => error(409, 'FILE_INVALID')
     const modified = () => error(409, 'FILE_MODIFIED')
     let expected: string | undefined
     let path: string
@@ -123,7 +124,7 @@ export function createPdfHandler(
       if (!record || record.id !== route.id) return error(404, 'DOCUMENT_NOT_FOUND')
       expected = record.contentHash
       path = resolve(record.filePath)
-      if (extname(path).toLowerCase() !== '.pdf') return missing()
+      if (extname(path).toLowerCase() !== '.pdf') return invalid()
       headers.set('Content-Type', 'application/pdf')
     } else {
       const file = assetPath(await assetRoot(route.bucket), route.name)
@@ -133,15 +134,17 @@ export function createPdfHandler(
     }
     try {
       const before = route.kind === 'doc' ? await documentIdentity(path) : await stat(path)
-      if (!before?.isFile()) return route.kind === 'doc' ? modified() : missing()
+      if (!before?.isFile()) return route.kind === 'doc' ? invalid() : missing()
       const handle = await open(path, 'r')
       let handedOff = false
       try {
-        if (
-          route.kind === 'doc' &&
-          (!expected || !(await verify(path, before, handle, expected, signal)))
-        )
-          return modified()
+        if (route.kind === 'doc') {
+          const problem = expected
+            ? await verify(path, before, handle, expected, signal)
+            : 'FILE_MODIFIED'
+          if (problem === 'FILE_INVALID') return invalid()
+          if (problem === 'FILE_MODIFIED') return modified()
+        }
         const info = await handle.stat()
         if (!info.isFile()) return missing()
         const { size } = info

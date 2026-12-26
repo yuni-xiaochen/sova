@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { symlink, writeFile, mkdir, rename } from 'node:fs/promises'
+import { lstat, open, symlink, writeFile, mkdir, realpath, rename } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import { createFileVerifier, hashDocument } from './pdf-file.ts'
 import { createReadStream } from 'node:fs'
 import { once } from 'node:events'
@@ -12,13 +13,14 @@ const url = 'sova-pdf://doc/book-1'
 async function setup() {
   const dir = await workspace()
   const { bytes, path } = await writePdf(dir, 'test.pdf', 100)
+  const canonical = await realpath(path)
   const getDocumentFile = vi.fn(async (id: string) =>
     id === 'unknown'
       ? null
       : {
           id,
           contentHash: createHash('sha256').update(bytes).digest('hex'),
-          filePath: id === 'book-1' ? path : join(dir, id + '.pdf'),
+          filePath: id === 'book-1' ? canonical : join(dir, id + '.pdf'),
         },
   )
   return {
@@ -149,7 +151,7 @@ it('checks the open handle, caches repeated ranges, and rejects replacement or i
   expect(hash).toHaveBeenCalledTimes(3)
 })
 
-it('rejects an intermediate junction even when the target PDF hash matches', async () => {
+it('rejects junction or symlink paths as FILE_INVALID even when the target matches', async () => {
   const dir = await workspace()
   const real = join(dir, 'real')
   await mkdir(real)
@@ -163,7 +165,8 @@ it('rejects an intermediate junction even when the target PDF hash matches', asy
       contentHash: createHash('sha256').update(bytes).digest('hex'),
     })
     const res = await createPdfHandler({ getDocumentFile })(new Request(url))
-    expect(res.headers.get('X-Sova-Pdf-Error')).toBe('FILE_MODIFIED')
+    expect(res.status).toBe(409)
+    expect(res.headers.get('X-Sova-Pdf-Error')).toBe('FILE_INVALID')
   }
   await check(join(link, 'book.pdf'))
   const direct = join(dir, 'link.pdf')
@@ -176,4 +179,90 @@ it('rejects an intermediate junction even when the target PDF hash matches', asy
     await symlink(real, direct, 'junction')
   }
   await check(direct)
+})
+
+it('shares one hash for concurrent checks and isolates a cancelled waiter', async () => {
+  const dir = await workspace()
+  const { bytes, path } = await writePdf(dir, 'shared.pdf', 3)
+  const canonical = await realpath(path)
+  const expected = createHash('sha256').update(bytes).digest('hex')
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let hashAborted = false
+  const hash = vi.fn(async (handle: FileHandle, signal: AbortSignal) => {
+    signal.addEventListener('abort', () => (hashAborted = true), { once: true })
+    await gate
+    return hashDocument(handle, signal)
+  })
+  const verify = createFileVerifier(hash)
+  const before = await lstat(canonical)
+  const handles = await Promise.all([
+    open(canonical, 'r'),
+    open(canonical, 'r'),
+    open(canonical, 'r'),
+  ])
+  try {
+    const controllers = [new AbortController(), new AbortController(), new AbortController()]
+    const checks = handles.map((handle, index) =>
+      verify(canonical, before, handle, expected, controllers[index]!.signal),
+    )
+    await vi.waitFor(() => expect(hash).toHaveBeenCalledTimes(1))
+    controllers[0]!.abort(new Error('cancel-first'))
+    await expect(checks[0]).rejects.toThrow('cancel-first')
+    controllers[1]!.abort(new Error('cancel-second'))
+    await expect(checks[1]).rejects.toThrow('cancel-second')
+    expect(hashAborted).toBe(false)
+    release()
+    await expect(checks[2]).resolves.toBeUndefined()
+    expect(hash).toHaveBeenCalledTimes(1)
+    expect(hashAborted).toBe(false)
+  } finally {
+    await Promise.all(handles.map((handle) => handle.close()))
+  }
+})
+
+it('aborts the shared hash after every waiter cancels and starts fresh afterwards', async () => {
+  const dir = await workspace()
+  const { bytes, path } = await writePdf(dir, 'cancel.pdf', 3)
+  const canonical = await realpath(path)
+  const expected = createHash('sha256').update(bytes).digest('hex')
+  let jobSignal: AbortSignal | undefined
+  const hash = vi.fn(async (handle: FileHandle, signal: AbortSignal) => {
+    if (!jobSignal) {
+      jobSignal = signal
+      await new Promise<never>((_, reject) => {
+        const abort = () => reject(signal.reason)
+        if (signal.aborted) abort()
+        else signal.addEventListener('abort', abort, { once: true })
+      })
+    }
+    return hashDocument(handle, signal)
+  })
+  const verify = createFileVerifier(hash)
+  const before = await lstat(canonical)
+  const handles = await Promise.all([
+    open(canonical, 'r'),
+    open(canonical, 'r'),
+    open(canonical, 'r'),
+  ])
+  try {
+    const first = new AbortController()
+    const second = new AbortController()
+    const p1 = verify(canonical, before, handles[0]!, expected, first.signal)
+    const p2 = verify(canonical, before, handles[1]!, expected, second.signal)
+    await vi.waitFor(() => expect(hash).toHaveBeenCalledTimes(1))
+    first.abort(new Error('one'))
+    await expect(p1).rejects.toThrow('one')
+    expect(jobSignal?.aborted).toBe(false)
+    second.abort(new Error('two'))
+    await expect(p2).rejects.toThrow('two')
+    await vi.waitFor(() => expect(jobSignal?.aborted).toBe(true))
+    const p3 = verify(canonical, before, handles[2]!, expected, new AbortController().signal)
+    await expect(p3).resolves.toBeUndefined()
+    expect(hash).toHaveBeenCalledTimes(2)
+  } finally {
+    await Promise.all(handles.map((handle) => handle.close()))
+  }
 })

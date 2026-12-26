@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { parseRequest } from '../ipc/validation.ts'
@@ -24,7 +25,7 @@ it('upgrades v3, round-trips rects via storage RPC and recovers damaged geometry
     const documentId = doc.id
     expect(await client.getDocumentFile(documentId)).toEqual({
       id: documentId,
-      filePath: path,
+      filePath: await realpath(path),
       contentHash: doc.contentHash,
     })
     expect(await client.getDocumentFile('unknown')).toBeNull()

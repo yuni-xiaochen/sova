@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it, vi } from 'vitest'
 import { openSettings } from '../ipc/settings.ts'
@@ -124,6 +124,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const dir = await workspace()
     const repository = createRepository(dir)
     const { path: pdfPath } = await writePdf(dir, 'linear.pdf', 3)
+    const canonicalPdfPath = await realpath(pdfPath)
 
     expect(repository.listSpaces()).toEqual([])
     await expectCode(() => repository.createSpace({ name: '  ', category: 'course' }), 'INVALID_INPUT')
@@ -157,7 +158,7 @@ describe('repository spaces, documents and PDF inspection', () => {
       spaceId: space.id,
       title: '讲义',
       kind: 'pdf',
-      filePath: resolve(pdfPath),
+      filePath: canonicalPdfPath,
       pageCount: 3,
       lastReadPage: 1,
       tags: ['数学', '复习'],
@@ -206,6 +207,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const nested = join(dir, 'nested')
     await mkdir(nested)
     const { path: pdfPath, bytes } = await writePdf(dir, '论文.PDF', 4, 'hash-test')
+    const canonicalPdfPath = await realpath(pdfPath)
     const manifestPath = join(dir, 'gone.pdf')
     const emptyPath = join(dir, 'empty.pdf')
     const invalidPath = join(dir, 'invalid.pdf')
@@ -215,7 +217,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const expectedHash = createHash('sha256').update(bytes).digest('hex')
     const inspected = await inspectPdf(pdfPath)
     expect(inspected).toEqual({
-      filePath: resolve(pdfPath),
+      filePath: canonicalPdfPath,
       contentHash: expectedHash,
       pageCount: 4,
       title: '论文',
@@ -235,7 +237,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const relativePath = join(nested, '..', '论文.PDF')
     const first = await repository.importPdf({ spaceId: spaceA.id, filePath: relativePath })
     expect(first.duplicated).toBe(false)
-    expect(first.document.filePath).toBe(resolve(pdfPath))
+    expect(first.document.filePath).toBe(canonicalPdfPath)
     expect(first.document.contentHash).toBe(expectedHash)
     expect(first.document.title).toBe('论文')
     expect(first.document.pageCount).toBe(4)

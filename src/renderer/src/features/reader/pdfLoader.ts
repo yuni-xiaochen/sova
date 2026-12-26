@@ -31,12 +31,18 @@ async function createWorker(pdf: PdfModule) {
     const worker = pdf.PDFWorker.create({ port })
     const lifetime = new AbortController()
     let awaiting = false
+    let missed = 0
     const probe = window.setInterval(() => {
       if (document.hidden) {
         awaiting = false
+        missed = 0
         return
       }
-      if (awaiting) return crash()
+      if (awaiting) {
+        missed++
+        if (missed >= 3) crash()
+        return
+      }
       awaiting = true
       try {
         port.postMessage('sova:ping')
@@ -53,7 +59,9 @@ async function createWorker(pdf: PdfModule) {
       port.terminate()
     }
     port.addEventListener('message', (event) => {
-      if (event.data === 'sova:pong') awaiting = false
+      if (event.data !== 'sova:pong') return
+      awaiting = false
+      missed = 0
     })
     for (const name of ['error', 'messageerror', 'close', 'exit'])
       port.addEventListener(name, crash)
@@ -64,7 +72,8 @@ async function createWorker(pdf: PdfModule) {
 }
 
 export const pdfErrors: Record<string, string> = {
-  FILE_MODIFIED: '原文件已被修改或替换，请重新导入。',
+  FILE_INVALID: '原文件链接或路径不可用，请使用真实本地路径重新导入，将自动修复路径并保留批注、高亮与卡片。',
+  FILE_MODIFIED: '原 PDF 文件内容已被修改或替换，重新导入将作为新文档加入。',
   RANGE: '读取 PDF 分片失败，请检查原文件后重试。',
   FILE_MISSING: '原文件缺失或不可读，请检查文件位置与权限。',
   DOCUMENT_NOT_FOUND: '资料库中找不到此文档。',

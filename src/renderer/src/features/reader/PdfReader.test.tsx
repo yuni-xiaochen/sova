@@ -193,6 +193,7 @@ it('waits for the target document, consumes each jump and flashes the right page
 it.each([
   ['PASSWORD', '加密'],
   ['INVALID', '损坏'],
+  ['FILE_INVALID', '真实本地路径'],
   ['FILE_MODIFIED', '修改或替换'],
   ['FILE_MISSING', '缺失'],
   ['DOCUMENT_NOT_FOUND', '找不到'],

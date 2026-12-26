@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { StudyDocument } from '../../../../shared/index.ts'
+import { pdfErrors } from './pdfLoader.ts'
 import PdfReader from './PdfReader.tsx'
 
 const { getDocument, destroy } = vi.hoisted(() => ({ getDocument: vi.fn(), destroy: vi.fn() }))
@@ -114,18 +115,58 @@ it.each(['404', '416', 'truncated', 'error', 'messageerror', 'exit'])(
   },
 )
 
-it('detects a silent worker exit on a missed probe', async () => {
+it('retires a silent worker only after consecutive missed probes', async () => {
   vi.useFakeTimers()
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   await act(async () => {
     render(<PdfReader doc={doc} />)
   })
   expect(screen.getByRole('textbox')).toBeVisible()
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(60000)
-  })
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  await advance(60000)
   expect(workers[0].postMessage).toHaveBeenCalledWith('sova:ping')
+  expect(workers[0].postMessage).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  await advance(30000)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(workers[0].terminate).not.toHaveBeenCalled()
+  await advance(30000)
   expect(screen.getByRole('alert')).toHaveTextContent('引擎')
+  expect(workers[0].terminate).toHaveBeenCalledOnce()
+})
+
+it('resets missed probes after a pong before retiring a worker', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  await act(async () => {
+    render(<PdfReader doc={doc} />)
+  })
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  await advance(90000)
+  expect(screen.queryByRole('alert')).toBeNull()
+  await act(async () => {
+    workers[0].dispatchEvent(new MessageEvent('message', { data: 'sova:pong' }))
+  })
+  await advance(60000)
+  expect(screen.queryByRole('alert')).toBeNull()
+  await advance(60000)
+  expect(screen.getByRole('alert')).toHaveTextContent('引擎')
+  expect(workers[0].postMessage).toHaveBeenCalledTimes(2)
+})
+
+it('explains invalid path links and modified content with different re-import outcomes', () => {
+  expect(pdfErrors.FILE_INVALID).toContain('真实本地路径')
+  expect(pdfErrors.FILE_INVALID).toContain('保留')
+  expect(pdfErrors.FILE_MODIFIED).toContain('新文档')
+  expect(pdfErrors.FILE_INVALID).not.toBe(pdfErrors.FILE_MODIFIED)
 })
 
 it('does not turn a stale range rejection into an error in a new book', async () => {
