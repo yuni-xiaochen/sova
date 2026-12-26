@@ -1,10 +1,11 @@
+import type { NormalizedRect } from '../../shared/document.ts'
 import type { IpcInvokeChannel, IpcInvokeRequest } from '../../shared/ipc.ts'
 import { invalid } from './result.ts'
 
 type Check = (value: unknown) => boolean
 const text = (value: unknown) => typeof value === 'string'
 const nonempty: Check = (value) => text(value) && value.trim().length > 0
-const natural = (value: unknown) =>
+const natural = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const positive: Check = (value) => natural(value) && value !== 0
 const optional =
@@ -40,24 +41,53 @@ function shape(fields: Record<string, Check>): Check {
     )
 }
 
-const anchorFields = shape({
-  documentId: nonempty,
-  page: positive,
-  exactQuote: nonempty,
+export function validPageCount(value: unknown): value is number {
+  return natural(value) && value > 0 && value <= 2_147_483_647
+}
+
+const unit = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
+const size: Check = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
+const rect = shape({ x: unit, y: unit, width: size, height: size })
+
+export function validRects(value: unknown): value is NormalizedRect[] {
+  if (!Array.isArray(value) || value.length > 200 || Object.keys(value).length !== value.length)
+    return false
+  for (const r of value) {
+    if (!rect(r) || r.x >= 1 || r.y >= 1 || r.x + r.width > 1.001 || r.y + r.height > 1.001)
+      return false
+    const width = Math.min(r.width, 1 - r.x)
+    const height = Math.min(r.height, 1 - r.y)
+    if (!(width * height > 0) || r.x + width <= r.x || r.y + height <= r.y) return false
+    // IPC payloads and decoded storage JSON are owned by this boundary.
+    if (width !== r.width) r.width = width
+    if (height !== r.height) r.height = height
+  }
+  return true
+}
+
+const details = {
   prefix: optional(text),
   suffix: optional(text),
   startOffset: optional(natural),
   endOffset: optional(natural),
-})
-const anchor: Check = (value) => {
-  if (!plain(value) || !anchorFields(value)) return false
-  const { startOffset, endOffset } = value
-  return (
-    typeof startOffset !== 'number' || typeof endOffset !== 'number' || startOffset <= endOffset
-  )
+  rects: optional(validRects),
 }
+function withDetails(fields: Record<string, Check>): Check {
+  const check = shape({ ...fields, ...details })
+  return (value) => {
+    if (!plain(value) || !check(value)) return false
+    const { startOffset, endOffset } = value
+    return (
+      typeof startOffset !== 'number' || typeof endOffset !== 'number' || startOffset <= endOffset
+    )
+  }
+}
+export const validAnchorDetails = withDetails({})
+const anchor = withDetails({ documentId: nonempty, page: positive, exactQuote: nonempty })
 const color = oneOf('yellow', 'indigo', 'green', 'rose')
-const source = shape({
+const source = withDetails({
+  exactQuote: optional(text),
   documentId: nonempty,
   documentTitle: nonempty,
   page: positive,
@@ -113,7 +143,11 @@ const checks = {
     title: optional(nonempty),
     tags: optional(strings),
   }),
-  'documents.updateProgress': shape({ documentId: nonempty, lastReadPage: positive }),
+  'documents.updateProgress': shape({
+    documentId: nonempty,
+    lastReadPage: positive,
+    pageCount: optional(validPageCount),
+  }),
   'documents.delete': shape({ documentId: nonempty }),
   'highlights.listByDocument': shape({ documentId: nonempty }),
   'highlights.create': shape({

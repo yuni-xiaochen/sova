@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { RequestError } from '../ipc/result.ts'
+import { documentIdentity, hasPdfExtension } from '../pdf-file.ts'
 import { PdfPageScanner } from './pdf-scan.ts'
 
 export interface InspectedPdf {
@@ -33,15 +34,24 @@ function defaultTitle(filePath: string) {
 }
 
 export async function inspectPdf(inputPath: string): Promise<InspectedPdf> {
-  const filePath = resolve(inputPath)
-  let info
+  let filePath: string
   try {
-    info = await stat(filePath)
+    // Store the canonical target so the protocol accepts junction or symlink input paths.
+    filePath = await realpath(resolve(inputPath))
   } catch (error) {
     throw fileError(error, 'Cannot inspect PDF file')
   }
-  if (!info.isFile()) {
+  if (!hasPdfExtension(filePath)) {
     throw new RequestError({ code: 'INVALID_INPUT', message: 'Not a PDF file' })
+  }
+  let info
+  try {
+    info = await documentIdentity(filePath)
+  } catch (error) {
+    throw fileError(error, 'Cannot inspect PDF file')
+  }
+  if (!info) {
+    throw new RequestError({ code: 'INVALID_INPUT', message: 'Not a valid PDF file' })
   }
   if (info.size === 0) {
     throw new RequestError({ code: 'INVALID_INPUT', message: 'Not a valid PDF file' })

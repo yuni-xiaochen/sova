@@ -24,6 +24,13 @@ export interface StudyDocument {
   updatedAt: string
 }
 
+export interface NormalizedRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 /**
  * Dual-anchor locator so PDF highlights remain resilient across minor text-layer variations.
  */
@@ -35,4 +42,5 @@ export interface DocumentAnchor {
   suffix?: string
   startOffset?: number
   endOffset?: number
+  rects?: NormalizedRect[]
 }

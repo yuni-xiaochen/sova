@@ -81,7 +81,7 @@ it('renders the three panes, course and document progress from IPC', async () =>
   await renderShell()
   expect(screen.getByRole('complementary', { name: '课程资料' })).toHaveTextContent('数学课')
   expect(screen.getByRole('main')).toHaveTextContent('2 / 8 页')
-  expect(screen.getByRole('main')).toHaveTextContent('本地 PDF 已就绪')
+  expect(screen.getByRole('region', { name: '阅读画布' })).toBeVisible()
   expect(screen.getByRole('complementary', { name: '伴读面板' })).toHaveTextContent('知识卡片')
   expect(invoke).toHaveBeenCalledWith('spaces.list')
   expect(invoke).toHaveBeenCalledWith('documents.list', {})
@@ -151,4 +151,121 @@ it('isolates the active turn, streams text and releases the subscription', async
   expect(invoke).toHaveBeenCalledWith('agent.cancelTurn', { sessionId: 'doc', turnId })
   cleanup()
   expect(unsubscribe).toHaveBeenCalledOnce()
+})
+
+it('passes selection context to the tutor and navigates from streamed citations', async () => {
+  await renderShell()
+  const anchor = { documentId: 'doc', page: 3, exactQuote: '线性映射' }
+  act(() =>
+    useShell.getState().dispatchSelectionAction({
+      action: 'derive-formula',
+      anchor,
+      surroundingContext: '代数中的线性映射',
+      documentTitle: '代数讲义',
+    }),
+  )
+  const request = invoke.mock.calls.find(([channel]) => channel === 'agent.startTurn')?.[1]
+  expect(request).toMatchObject({
+    action: 'derive-formula',
+    role: 'tutor',
+    selection: anchor,
+    surroundingContext: '代数中的线性映射',
+  })
+  expect(screen.getByRole('button', { name: 'P.3' })).toBeVisible()
+  const citation = { label: '另一处定义', anchor: { ...anchor, page: 6 } }
+  act(() =>
+    on.mock.calls.at(-1)![1]({
+      sessionId: 'doc',
+      event: { type: 'citation.added', turnId: (request as { turnId: string }).turnId, citation },
+    }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'P.6' }))
+  expect(useShell.getState().pendingJump?.target).toEqual(citation)
+  expect(useShell.getState().pendingSelectionAction).toBeUndefined()
+})
+
+it('keeps a bounded window of card previews for large collections', async () => {
+  const cards = Array.from({ length: 200 }, (_, id) => ({
+    id: String(id),
+    title: '知识点' + id,
+    body: '解释',
+  }))
+  const original = invoke.getMockImplementation()!
+  vi.stubGlobal('sova', {
+    on,
+    invoke: async (channel: string, request?: UpdateSettingsRequest) =>
+      channel === 'cards.list' ? { ok: true, data: cards } : original(channel, request),
+  })
+  await renderShell()
+  fireEvent.click(screen.getByRole('tab', { name: '知识卡片' }))
+  expect(await screen.findByText('知识点0')).toBeVisible()
+  expect(screen.queryByText('知识点100')).toBeNull()
+  const pane = screen.getByText('知识点0').closest('.inspector-content')!
+  fireEvent.scroll(pane, { target: { scrollTop: 16000 } })
+  expect(screen.getByText('知识点100')).toBeVisible()
+  expect(screen.queryByText('知识点0')).toBeNull()
+})
+
+it('isolates failed card actions, locks retries, and preserves second-occurrence geometry', async () => {
+  const anchor = {
+    documentId: 'doc',
+    page: 2,
+    exactQuote: 'abc',
+    prefix: 'abc - ',
+    suffix: '!',
+    startOffset: 6,
+    endOffset: 9,
+    rects: [{ x: 0.61, y: 0.2, width: 0.1, height: 0.05 }],
+  }
+  const source = { ...anchor, quote: 'abc', documentTitle: '代数讲义' }
+  let complete!: () => void
+  let saved = false
+  const create = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = () => {
+            saved = true
+            resolve({ ok: true })
+          }
+        }),
+    )
+  vi.stubGlobal('sova', {
+    on,
+    invoke: async (channel: string, request?: UpdateSettingsRequest) => {
+      if (channel === 'cards.create') return create(request)
+      if (channel === 'cards.list')
+        return { ok: true, data: saved ? [{ id: 'c', title: 'abc', body: 'abc', source }] : [] }
+      return invoke(channel, request)
+    },
+  })
+  await renderShell()
+  act(() =>
+    useShell
+      .getState()
+      .dispatchSelectionAction({
+        action: 'save-card',
+        anchor,
+        surroundingContext: 'abc - abc!',
+        documentTitle: '代数讲义',
+      }),
+  )
+  expect(await screen.findByText(/保存卡片失败.*abc/)).toBeVisible()
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({ source: expect.objectContaining(source) }),
+  )
+  act(() => useShell.setState({ documentId: 'svm', spaceId: 'ml' }))
+  expect(screen.queryByText(/保存卡片失败/)).toBeNull()
+  act(() => useShell.setState({ documentId: 'doc', spaceId: 'space' }))
+  const retry = screen.getByRole('button', { name: '重试' })
+  fireEvent.click(retry)
+  fireEvent.click(retry)
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
+  await act(async () => complete())
+  expect(screen.queryByText(/保存卡片失败/)).toBeNull()
+  fireEvent.click(await screen.findByRole('button', { name: 'P.2' }))
+  expect(useShell.getState().pendingJump).toMatchObject({ target: { anchor }, rects: anchor.rects })
 })

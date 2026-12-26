@@ -62,6 +62,7 @@ export interface ImportPdfResponse {
 export interface UpdateDocumentProgressRequest {
   documentId: string
   lastReadPage: number
+  pageCount?: number
 }
 
 export interface DeleteDocumentRequest {

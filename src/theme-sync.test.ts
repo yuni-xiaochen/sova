@@ -128,6 +128,8 @@ async function startDesktop(recoverDark = false) {
     },
     nativeTheme,
     dialog: { showErrorBox: vi.fn(), showOpenDialog: vi.fn() },
+    protocol: { registerSchemesAsPrivileged: vi.fn() },
+    session: { defaultSession: { protocol: { handle: vi.fn() } } },
     BrowserWindow: class extends EventEmitter {
       webContents = sender
       isDestroyed = () => false

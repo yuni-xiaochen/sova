@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 interface Migration {
   version: number
@@ -139,6 +139,14 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE pending_secret_commits ADD COLUMN commit_id TEXT;
     `,
   },
+  {
+    version: 4,
+    name: 'highlight_rects',
+    sql: `
+      ALTER TABLE highlights ADD COLUMN rects_json TEXT;
+      ALTER TABLE cards ADD COLUMN source_anchor_json TEXT;
+    `,
+  },
 ]
 
 function appliedVersions(db: Database.Database) {
@@ -157,6 +165,13 @@ export function runMigrations(db: Database.Database) {
   const current = appliedVersions(db)
   if (current > SCHEMA_VERSION) {
     throw new Error('Unsupported storage schema version')
+  }
+  // Early v4 worktrees shipped only the highlights column.
+  if (
+    current === 4 &&
+    !db.prepare("SELECT 1 FROM pragma_table_info('cards') WHERE name = 'source_anchor_json'").get()
+  ) {
+    db.exec('ALTER TABLE cards ADD COLUMN source_anchor_json TEXT')
   }
   const record = db.prepare(
     'INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',

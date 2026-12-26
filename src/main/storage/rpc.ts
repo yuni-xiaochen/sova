@@ -37,6 +37,9 @@ export interface StorageRpcApi {
   listSpaces(): Promise<CourseSpace[]>
   createSpace(request: CreateSpaceRequest): Promise<CourseSpace>
   deleteSpace(request: DeleteSpaceRequest): Promise<DeleteSpaceStorageResult>
+  getDocumentFile(
+    id: string,
+  ): Promise<Pick<StudyDocument, 'id' | 'filePath' | 'contentHash'> | null>
   listDocuments(request: ListDocumentsRequest): Promise<StudyDocument[]>
   importPdf(request: ImportPdfRequest): Promise<ImportPdfResponse>
   updateDocumentProgress(request: UpdateDocumentProgressRequest): Promise<StudyDocument>

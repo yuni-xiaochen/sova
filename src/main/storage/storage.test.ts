@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it, vi } from 'vitest'
 import { openSettings } from '../ipc/settings.ts'
@@ -26,14 +26,15 @@ describe('schema migrations and database pragmas', () => {
       expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
       expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
       expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
-      expect(db.pragma('user_version', { simple: true })).toBe(3)
+      expect(db.pragma('user_version', { simple: true })).toBe(4)
 
       const rows = db
         .prepare<unknown[], { version: number; name: string; applied_at: string }>(
           'SELECT version, name, applied_at FROM schema_migrations',
         )
         .all()
-      expect(rows).toHaveLength(3)
+      expect(rows).toHaveLength(4)
+      expect(rows[3]).toMatchObject({ version: 4, name: 'highlight_rects' })
       expect(rows[0]).toMatchObject({ version: 1, name: 'initial_storage' })
       expect(rows[1]).toMatchObject({ version: 2, name: 'pending_secret_commits' })
       expect(rows[2]).toMatchObject({ version: 3, name: 'pending_secret_commit_ids' })
@@ -93,10 +94,10 @@ describe('schema migrations and database pragmas', () => {
     }
 
     const reopened = openDatabase(dbPath)
-    expect(reopened.pragma('user_version', { simple: true })).toBe(3)
+    expect(reopened.pragma('user_version', { simple: true })).toBe(4)
     expect(
       reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get(),
-    ).toEqual({ count: 3 })
+    ).toEqual({ count: 4 })
     reopened.close()
   })
 
@@ -123,6 +124,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const dir = await workspace()
     const repository = createRepository(dir)
     const { path: pdfPath } = await writePdf(dir, 'linear.pdf', 3)
+    const canonicalPdfPath = await realpath(pdfPath)
 
     expect(repository.listSpaces()).toEqual([])
     await expectCode(() => repository.createSpace({ name: '  ', category: 'course' }), 'INVALID_INPUT')
@@ -156,7 +158,7 @@ describe('repository spaces, documents and PDF inspection', () => {
       spaceId: space.id,
       title: '讲义',
       kind: 'pdf',
-      filePath: resolve(pdfPath),
+      filePath: canonicalPdfPath,
       pageCount: 3,
       lastReadPage: 1,
       tags: ['数学', '复习'],
@@ -205,6 +207,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const nested = join(dir, 'nested')
     await mkdir(nested)
     const { path: pdfPath, bytes } = await writePdf(dir, '论文.PDF', 4, 'hash-test')
+    const canonicalPdfPath = await realpath(pdfPath)
     const manifestPath = join(dir, 'gone.pdf')
     const emptyPath = join(dir, 'empty.pdf')
     const invalidPath = join(dir, 'invalid.pdf')
@@ -214,7 +217,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const expectedHash = createHash('sha256').update(bytes).digest('hex')
     const inspected = await inspectPdf(pdfPath)
     expect(inspected).toEqual({
-      filePath: resolve(pdfPath),
+      filePath: canonicalPdfPath,
       contentHash: expectedHash,
       pageCount: 4,
       title: '论文',
@@ -234,7 +237,7 @@ describe('repository spaces, documents and PDF inspection', () => {
     const relativePath = join(nested, '..', '论文.PDF')
     const first = await repository.importPdf({ spaceId: spaceA.id, filePath: relativePath })
     expect(first.duplicated).toBe(false)
-    expect(first.document.filePath).toBe(resolve(pdfPath))
+    expect(first.document.filePath).toBe(canonicalPdfPath)
     expect(first.document.contentHash).toBe(expectedHash)
     expect(first.document.title).toBe('论文')
     expect(first.document.pageCount).toBe(4)

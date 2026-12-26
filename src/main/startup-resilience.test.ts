@@ -181,6 +181,8 @@ async function bootMain(options: { healthy?: boolean; failSettings?: boolean } =
     dialog,
     safeStorage,
     Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn(() => ({})) },
+    protocol: { registerSchemesAsPrivileged: vi.fn() },
+    session: { defaultSession: { protocol: { handle: vi.fn() } } },
     BrowserWindow: FakeWindow,
     ipcMain: {
       handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => {

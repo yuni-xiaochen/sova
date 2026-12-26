@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Worker, type WorkerOptions } from 'node:worker_threads'
+import type { WorkerOptions } from 'node:worker_threads'
+import { Worker } from 'node:worker_threads'
 import { RequestError } from '../ipc/result.ts'
 import type {
   StorageMainMessage,
@@ -237,6 +238,7 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
     listSpaces: () => call('listSpaces'),
     createSpace: (request) => call('createSpace', request),
     deleteSpace: (request) => call('deleteSpace', request),
+    getDocumentFile: (id) => call('getDocumentFile', id),
     listDocuments: (request) => call('listDocuments', request),
     importPdf: (request) => call('importPdf', request),
     updateDocumentProgress: (request) => call('updateDocumentProgress', request),

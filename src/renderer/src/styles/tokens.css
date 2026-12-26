@@ -51,6 +51,15 @@
   --hl-green: rgb(34 197 94 / 22%);
   --hl-rose: rgb(244 63 94 / 22%);
 
+  --z-reader-highlight: 1;
+  --z-reader-text: 2;
+  --z-reader-focus: 3;
+  --z-reader-drawer: 4;
+  --z-reader-toolbar: 5;
+  --reader-focus: rgb(76 95 213 / 18%);
+  --reader-focus-ring: inset 0 0 0 2px var(--accent);
+  --duration-reader-focus: 1800ms;
+
   /* Elevation & inset rings */
   --ring-card: 0 0 0 var(--hairline) var(--border-default);
   --ring-strong: 0 0 0 var(--hairline) var(--border-strong);
@@ -72,8 +81,8 @@
   --icon-size: 16px;
 
   /* Typography */
-  --font-sans: 'Inter Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui,
-    sans-serif;
+  --font-sans:
+    'Inter Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'Cascadia Code', Consolas, ui-monospace, monospace;
   --text-ui: 13px;
   --text-prose: 14px;
@@ -133,6 +142,15 @@
   --hl-indigo: rgb(129 140 248 / 24%);
   --hl-green: rgb(74 222 128 / 20%);
   --hl-rose: rgb(251 113 133 / 22%);
+
+  --z-reader-highlight: 1;
+  --z-reader-text: 2;
+  --z-reader-focus: 3;
+  --z-reader-drawer: 4;
+  --z-reader-toolbar: 5;
+  --reader-focus: rgb(116 132 242 / 24%);
+  --reader-focus-ring: inset 0 0 0 2px var(--accent);
+  --duration-reader-focus: 1800ms;
 
   /* Dark mode top-edge highlight + stronger ambient shadows */
   --shadow-sm: inset 0 1px 0 rgb(255 255 255 / 5%), 0 2px 8px rgb(0 0 0 / 38%);

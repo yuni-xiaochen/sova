@@ -1,12 +1,50 @@
 import { create } from 'zustand'
-import type { CourseSpace, StudyDocument, ThemeMode } from '../../../../shared/index.ts'
+import { saveSelection } from '../library/selectionStorage.ts'
+import type {
+  CourseSpace,
+  StudyDocument,
+  ThemeMode,
+  CitationJumpTarget,
+  NormalizedRect,
+  SelectionAction,
+  DocumentAnchor,
+} from '../../../../shared/index.ts'
 
 export interface LibraryNotice {
   message: string
   locate?: { spaceId: string; documentId: string }
 }
 
+export interface SelectionActionEvent {
+  id: string
+  action: SelectionAction
+  anchor: DocumentAnchor
+  surroundingContext: string
+  documentTitle: string
+  highlightId?: string
+}
+
+export interface PendingJump {
+  id: string
+  target: CitationJumpTarget
+  highlightId?: string
+  rects?: NormalizedRect[]
+}
+
 interface ShellState {
+  pendingJump?: PendingJump
+  pendingSelectionAction?: SelectionActionEvent
+  jumpToAnchor: (
+    target: CitationJumpTarget,
+    highlightId?: string,
+    rects?: NormalizedRect[],
+  ) => Promise<void>
+  dispatchSelectionAction: (event: Omit<SelectionActionEvent, 'id'>) => void
+  clearPendingJump: (id: string) => void
+  clearPendingSelectionAction: (id: string) => void
+  progressVersion: ReadonlyMap<string, number>
+  snapshotProgress: (id: string, page: number, count?: number) => number
+  patchDocument: (doc: StudyDocument, version?: number) => void
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
   themeError: boolean
@@ -25,7 +63,91 @@ interface ShellState {
   mutationVersion: number
 }
 
-export const useShell = create<ShellState>(() => ({
+let jumpSequence = 0
+
+export const useShell = create<ShellState>((set, get) => ({
+  dispatchSelectionAction(event) {
+    set({
+      inspectorCollapsed: false,
+      tab: event.action === 'save-card' ? 'cards' : 'tutor',
+      pendingSelectionAction: { ...event, id: crypto.randomUUID() },
+    })
+  },
+  clearPendingSelectionAction(id) {
+    if (get().pendingSelectionAction?.id === id) set({ pendingSelectionAction: undefined })
+  },
+  clearPendingJump(id) {
+    if (get().pendingJump?.id === id) set({ pendingJump: undefined })
+  },
+  progressVersion: new Map(),
+  snapshotProgress(id, page, count) {
+    const versions = new Map(get().progressVersion)
+    const version = (versions.get(id) ?? 0) + 1
+    versions.set(id, version)
+    set((state) => ({
+      progressVersion: versions,
+      // A failed count correction must be retried on the next open.
+      documents: state.documents.map((doc) =>
+        doc.id === id && count === undefined ? { ...doc, lastReadPage: page } : doc,
+      ),
+    }))
+    return version
+  },
+  patchDocument(doc, version) {
+    if (version !== undefined && get().progressVersion.get(doc.id) !== version) return
+    set((state) => ({
+      documents: state.documents.map((item) => (item.id === doc.id ? doc : item)),
+    }))
+  },
+  async jumpToAnchor(target, highlightId, rects) {
+    const sequence = ++jumpSequence
+    const { documentId } = target.anchor
+    const { documents, spaceId, selectionVersion, mutationVersion } = get()
+    const valid = () =>
+      sequence === jumpSequence &&
+      get().selectionVersion === selectionVersion &&
+      get().mutationVersion === mutationVersion
+    const pendingJump = { id: crypto.randomUUID(), target, highlightId, rects }
+    if (documentId === get().documentId) {
+      set({ pendingJump })
+      return
+    }
+    try {
+      let doc = documents.find((item) => item.id === documentId)
+      if (!doc) {
+        const all = await window.sova.invoke('documents.list', {})
+        if (!valid()) return
+        if (all.ok) doc = all.data.find((item) => item.id === documentId)
+      }
+      if (!doc) throw new Error()
+      const dest = doc.spaceId
+      let updated = get().documents
+      if (dest !== spaceId || !updated.some((item) => item.id === documentId)) {
+        const list = await window.sova.invoke('documents.list', { spaceId: dest })
+        if (!valid()) return
+        if (!list.ok || !list.data.some((item) => item.id === documentId)) throw new Error()
+        updated = [
+          ...get().documents.filter((item) => item.spaceId !== dest),
+          ...list.data
+            .filter((item) => item.spaceId === dest)
+            .map((item) => {
+              if (!get().progressVersion.has(item.id)) return item
+              return get().documents.find((doc) => doc.id === item.id) ?? item
+            }),
+        ]
+      }
+      set({
+        pendingJump,
+        documents: updated,
+        documentId,
+        spaceId: dest,
+        selectionVersion: selectionVersion + 1,
+      })
+      saveSelection({ spaceId: dest, documentId })
+    } catch {
+      if (valid()) set({ actionError: '无法定位引用的文档，请检查资料库。' })
+    }
+  },
   theme: 'system',
   resolvedTheme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   themeError: false,

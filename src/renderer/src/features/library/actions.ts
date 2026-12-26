@@ -26,6 +26,7 @@ function applySelection(
   useShell.setState((state) => ({
     spaceId,
     documentId,
+    pendingJump: undefined,
     selectionVersion: state.selectionVersion + 1,
     ...(clearMessages ? { notice: undefined, actionError: undefined } : {}),
   }))
@@ -92,9 +93,8 @@ export async function loadLibrary() {
       spaces.some((space) => space.id === current.spaceId)
     ) {
       const keepDoc = current.documentId
-        ? documents.find(
-            (doc) => doc.id === current.documentId && doc.spaceId === current.spaceId,
-          )?.id
+        ? documents.find((doc) => doc.id === current.documentId && doc.spaceId === current.spaceId)
+            ?.id
         : undefined
       const documentId = keepDoc ?? documents.find((doc) => doc.spaceId === current.spaceId)?.id
       useShell.setState({ status: 'ready', spaces, documents, documentId })
@@ -160,6 +160,7 @@ export async function createSpace(input: {
     spaces: [...current.spaces, space],
     spaceId: space.id,
     documentId: undefined,
+    pendingJump: undefined,
     selectionVersion: current.selectionVersion + 1,
     mutationVersion: current.mutationVersion + 1,
   }))
@@ -199,6 +200,10 @@ export async function deleteSpace(spaceId: string, cascadeDocuments = false): Pr
     documents,
     spaceId: nextSpaceId,
     documentId: nextDocumentId,
+    pendingJump:
+      current.pendingJump?.target.anchor.documentId === nextDocumentId
+        ? current.pendingJump
+        : undefined,
     selectionVersion: current.selectionVersion + (selectionChanged ? 1 : 0),
     mutationVersion: current.mutationVersion + 1,
   }))
@@ -223,6 +228,10 @@ export async function deleteDocument(documentId: string): Promise<boolean> {
   useShell.setState((current) => ({
     documents,
     documentId: nextDocumentId,
+    pendingJump:
+      current.pendingJump?.target.anchor.documentId === nextDocumentId
+        ? current.pendingJump
+        : undefined,
     selectionVersion: current.selectionVersion + (selectionChanged ? 1 : 0),
     mutationVersion: current.mutationVersion + 1,
   }))
@@ -262,15 +271,14 @@ export async function importPdf(spaceId: string): Promise<void> {
       : `已导入「${document.title}」`
     const notice: LibraryNotice = {
       message: canAutoSelect ? `${base}，已为你定位到文档` : base,
-      ...(targetExists
-        ? { locate: { spaceId: document.spaceId, documentId: document.id } }
-        : {}),
+      ...(targetExists ? { locate: { spaceId: document.spaceId, documentId: document.id } } : {}),
     }
     if (canAutoSelect) {
       useShell.setState((current) => ({
         documents,
         spaceId: document.spaceId,
         documentId: document.id,
+        pendingJump: undefined,
         importing: false,
         notice,
         selectionVersion: current.selectionVersion + 1,
