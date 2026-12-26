@@ -516,7 +516,8 @@ describe('AgentChatPanel hardening', () => {
     })
     render(<AgentChatPanel />)
     await flushPromises()
-    fireEvent.click(screen.getByText('我该如何阅读这一页？'))
+    expect(screen.queryByText('我该如何阅读这一页？')).toBeNull()
+    fireEvent.click(screen.getByText('如何快速读懂一篇论文？'))
     await waitFor(() =>
       expect(
         api.invoke.mock.calls.filter(([channel]) => channel === 'agent.startTurn'),
@@ -532,7 +533,7 @@ describe('AgentChatPanel hardening', () => {
         expect.objectContaining({ sessionId: first, clearSession: true }),
       ),
     )
-    fireEvent.click(screen.getByText('我该如何阅读这一页？'))
+    fireEvent.click(screen.getByText('如何快速读懂一篇论文？'))
     await waitFor(() =>
       expect(
         api.invoke.mock.calls.filter(([channel]) => channel === 'agent.startTurn'),

@@ -5,8 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentStreamPushEvent, UpdateSettingsRequest } from '../../../../shared/ipc.ts'
 import { WorkbenchShell } from './WorkbenchShell.tsx'
 import { useShell } from './store.ts'
+import { localDay } from '../workspace/entries.ts'
+import { restoreSize } from './Preferences.tsx'
 
 const invoke = vi.fn(async (channel: string, request?: UpdateSettingsRequest) => {
+  if (channel === 'cards.list') return { ok: true, data: [] }
   if (channel === 'spaces.list')
     return {
       ok: true,
@@ -67,6 +70,7 @@ afterEach(() => {
   useShell.setState(useShell.getInitialState(), true)
   scheme.matches = false
   delete document.documentElement.dataset.theme
+  delete document.documentElement.dataset.size
   vi.restoreAllMocks()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
@@ -74,12 +78,159 @@ afterEach(() => {
 
 async function renderShell() {
   render(<WorkbenchShell />)
+  fireEvent.click(screen.getByRole('button', { name: '资料阅读' }))
   await screen.findByRole('heading', { name: '代数讲义' })
 }
 
+it('starts with career planning and supports completing, locating and reopening a goal', async () => {
+  let cards: Record<string, unknown>[] = []
+  const api = vi.fn(async (channel: string, request?: Record<string, unknown>) => {
+    if (channel === 'cards.list') return { ok: true, data: cards }
+    if (channel === 'cards.create') {
+      cards = [{ ...request, id: 'goal', createdAt: new Date().toISOString() }]
+      return { ok: true, data: cards[0] }
+    }
+    if (channel === 'cards.update') {
+      cards = [{ ...cards[0], ...request }]
+      return { ok: true, data: cards[0] }
+    }
+    return invoke(channel)
+  })
+  vi.stubGlobal('sova', { on, invoke: api })
+  render(<WorkbenchShell />)
+  expect(screen.getByRole('heading', { name: '生涯总览' })).toBeVisible()
+  expect(screen.queryByRole('region', { name: '智能体对话' })).toBeNull()
+  fireEvent.click(screen.getByText('实习求职'))
+  fireEvent.click(await screen.findByText('添加目标'))
+  const title = await screen.findByLabelText('标题')
+  fireEvent.change(title, { target: { value: '投递实习' } })
+  fireEvent.keyDown(title, { key: 'Enter', keyCode: 229 })
+  expect(cards).toHaveLength(0)
+  fireEvent.click(screen.getByText('保存'))
+  fireEvent.click(await screen.findByLabelText('完成 投递实习'))
+  expect(await screen.findByText('全部目标已完成')).toBeVisible()
+  expect(cards[0].tags).toContain('sova:area:career')
+  fireEvent.click(screen.getByText(/已完成 1 \/ 1/))
+  expect(screen.getByLabelText('重新开启 投递实习')).toBeVisible()
+  fireEvent.click(screen.getByText('科研项目'))
+  expect(screen.queryByText('全部目标已完成')).toBeNull()
+  fireEvent.click(screen.getByLabelText('工作台'))
+  fireEvent.click(screen.getByLabelText(localDay(new Date())))
+  fireEvent.click(screen.getByLabelText('重新开启 投递实习'))
+  await screen.findByLabelText('完成 投递实习')
+  fireEvent.keyDown(window, { ctrlKey: true, key: 'k' })
+  const search = screen.getByLabelText('搜索工作区')
+  fireEvent.change(search, { target: { value: '投递' } })
+  expect(await screen.findByText('投递实习')).toBeVisible()
+  expect(await screen.findByText('没有匹配的资料')).toBeVisible()
+  expect(screen.getByRole('main')).not.toHaveTextContent('支持向量机')
+}, 15_000)
+
+it('leaves reading notes in the knowledge library and groups experiences by month', async () => {
+  vi.stubGlobal('sova', { on, invoke: async (channel: string) => {
+    if (channel === 'cards.list') return { ok: true, data: [
+      { id: 'j1', title: '社团活动', tags: ['sova:journal'], createdAt: '2025-09-01T12:00:00' },
+      { id: 'j2', title: '夏令营', tags: ['sova:journal'], createdAt: '2026-07-02T12:00:00' },
+      { id: 'n', title: '读书笔记', tags: [], createdAt: '2026-08-01T12:00:00' },
+    ] }
+    return invoke(channel)
+  } })
+  render(<WorkbenchShell />)
+  await screen.findByText('夏令营')
+  expect(screen.queryByText('读书笔记')).toBeNull()
+  fireEvent.click(screen.getByText('查看全部'))
+  expect(screen.getByText('2026 年 7 月')).toBeVisible()
+  expect(screen.getByText('2025 年 9 月')).toBeVisible()
+  fireEvent.click(screen.getByLabelText('知识库'))
+  expect(screen.getByText('读书笔记')).toBeVisible()
+  expect(screen.queryByText('社团活动')).toBeNull()
+})
+
+it('keeps the home assistant separate from a selected document and its draft', async () => {
+  await renderShell()
+  const composer = () => screen.getByLabelText('向智能体提问')
+  fireEvent.change(composer(), { target: { value: '文档问题' } })
+  fireEvent.click(screen.getByLabelText('工作台'))
+  fireEvent.click(screen.getByRole('button', { name: '智能助手' }))
+  expect(composer()).toHaveValue('')
+  fireEvent.click(screen.getByText('怎么准备第一份实习简历？'))
+  const request = invoke.mock.calls.find(([channel]) => channel === 'agent.startTurn')?.[1]
+  expect(request).toBeDefined()
+  expect(request).not.toHaveProperty('documentId')
+  fireEvent.click(screen.getByLabelText('资料阅读'))
+  expect(composer()).toHaveValue('文档问题')
+  fireEvent.click(screen.getByLabelText('工作台'))
+  fireEvent.click(screen.getByRole('button', { name: '智能助手' }))
+  fireEvent.click(screen.getByText('停止生成'))
+})
+
+it('retains a journal template and changes after failed saves, and confirms deletion', async () => {
+  let saved = false
+  const create = vi.fn().mockResolvedValueOnce({ ok: false }).mockImplementation(() => {
+    saved = true
+    return { ok: true }
+  })
+  vi.stubGlobal('sova', { on, invoke: async (channel: string, request?: unknown) => {
+    if (channel === 'cards.create') return create(request)
+    if (channel === 'cards.delete') saved = false
+    if (channel === 'cards.list') return { ok: true, data: saved ? [{
+      id: 'entry', ...create.mock.calls[1][0], createdAt: new Date().toISOString(),
+    }] : [] }
+    return invoke(channel)
+  } })
+  render(<WorkbenchShell />)
+  fireEvent.click(await screen.findByText('面试复盘'))
+  expect((await screen.findByLabelText('内容') as HTMLTextAreaElement).value).toContain('岗位与方向')
+  fireEvent.change(screen.getByLabelText('标题'), { target: { value: '一面' } })
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await screen.findByText('保存失败，请重试。')
+  expect(screen.getByLabelText('标题')).toHaveValue('一面')
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  fireEvent.click(await screen.findByText('一面'))
+  fireEvent.click(await screen.findByText('删除'))
+  expect(saved).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+  await waitFor(() => expect(screen.queryByText('一面')).toBeNull())
+  expect(saved).toBe(false)
+})
+
+it('restores local display size and exposes the shortcut reference', async () => {
+  render(<WorkbenchShell />)
+  fireEvent.click(screen.getByRole('button', { name: '设置' }))
+  fireEvent.click(await screen.findByRole('button', { name: '较大' }))
+  expect(document.documentElement.dataset.size).toBe('large')
+  delete document.documentElement.dataset.size
+  restoreSize()
+  expect(document.documentElement.dataset.size).toBe('large')
+  fireEvent.click(screen.getByRole('button', { name: '快捷键' }))
+  expect(screen.getByText('展开或折叠右栏')).toBeVisible()
+})
+
+it('guides the first launch from a collapsed library through space creation to PDF import', async () => {
+  const api = vi.fn(async (channel: string, request?: UpdateSettingsRequest) => {
+    if (channel === 'spaces.list' || channel === 'documents.list') return { ok: true, data: [] }
+    if (channel === 'spaces.create') return { ok: true, data: { id: 'new', name: '认知科学' } }
+    if (channel === 'documents.importPdf') return { ok: true, data: null }
+    return invoke(channel, request)
+  })
+  vi.stubGlobal('sova', { on, invoke: api })
+  render(<WorkbenchShell />)
+  const create = await screen.findByRole('button', { name: '创建第一个空间' })
+  fireEvent.click(screen.getByRole('button', { name: '折叠左栏' }))
+  await screen.findByRole('button', { name: '展开左栏' })
+  fireEvent.click(create)
+  await screen.findByRole('button', { name: '折叠左栏' })
+  const input = screen.getByLabelText('空间名称')
+  fireEvent.change(input, { target: { value: '认知科学' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('button', { name: '导入第一份 PDF' }))
+  await waitFor(() => expect(api).toHaveBeenCalledWith('documents.importPdf', { spaceId: 'new' }))
+  expect(screen.getByRole('heading', { name: '认知科学' })).toBeVisible()
+})
+
 it('renders the three panes, course and document progress from IPC', async () => {
   await renderShell()
-  expect(screen.getByRole('complementary', { name: '课程资料' })).toHaveTextContent('数学课')
+  expect(screen.getByRole('complementary', { name: '空间导航' })).toHaveTextContent('数学课')
   expect(screen.getByRole('main')).toHaveTextContent('2 / 8 页')
   expect(screen.getByRole('region', { name: '阅读画布' })).toBeVisible()
   expect(screen.getByRole('complementary', { name: '伴读面板' })).toHaveTextContent('知识卡片')
@@ -93,6 +244,8 @@ it('restores the saved space and document selection on startup', async () => {
     JSON.stringify({ spaceId: 'ml', documentId: 'svm' }),
   )
   render(<WorkbenchShell />)
+  await screen.findByRole('heading', { name: '生涯总览' })
+  fireEvent.click(screen.getByRole('button', { name: '资料阅读' }))
   await screen.findByRole('heading', { name: '支持向量机' })
   expect(screen.getByRole('button', { name: '机器学习' })).toHaveAttribute('aria-pressed', 'true')
   expect(screen.getByRole('button', { name: /^支持向量机/ })).toHaveAttribute(
@@ -118,7 +271,8 @@ it('collapses and restores both sides with toolbar and shortcuts', async () => {
 
 it('persists explicit themes and follows scheme changes only in system mode', async () => {
   await renderShell()
-  fireEvent.click(screen.getByRole('button', { name: '深色' }))
+  fireEvent.click(screen.getByRole('button', { name: '设置' }))
+  fireEvent.click(await screen.findByRole('button', { name: '深色' }))
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'))
   expect(invoke).toHaveBeenCalledWith('settings.update', { theme: 'dark' })
   act(() => {

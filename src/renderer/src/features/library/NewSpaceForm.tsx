@@ -1,9 +1,9 @@
-import { Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { CourseSpace } from '../../../../shared/index.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { createSpace } from './actions.ts'
 import { SPACE_CATEGORIES } from './constants.ts'
+import { useShell } from '../shell/store.ts'
 
 interface NewSpaceFormProps {
   instanceId: number
@@ -13,7 +13,9 @@ interface NewSpaceFormProps {
 
 export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormProps) {
   const [name, setName] = useState('')
-  const [category, setCategory] = useState<CourseSpace['category']>('course')
+  const [category, setCategory] = useState<CourseSpace['category']>(
+    () => useShell.getState().area ?? 'course',
+  )
   const [semester, setSemester] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [nameError, setNameError] = useState(false)
@@ -72,12 +74,13 @@ export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormP
 
   return (
     <div className="space-form" role="group" aria-label="新建空间" onKeyDown={onFormKeyDown}>
+      <strong>新建空间</strong>
       <div className="form-row">
         <input
           ref={nameRef}
           className="field"
           aria-label="空间名称"
-          placeholder="如：线性代数 / 机器学习"
+          placeholder="空间名称"
           value={name}
           autoFocus
           maxLength={80}
@@ -121,11 +124,9 @@ export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormP
       </div>
       <div className="form-actions">
         <Button type="button" onClick={cancel} disabled={submitting}>
-          <X />
           取消
         </Button>
         <Button type="button" className="primary" onClick={() => void submit()} disabled={submitting}>
-          <Plus />
           {submitting ? '创建中…' : '创建'}
         </Button>
       </div>

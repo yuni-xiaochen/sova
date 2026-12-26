@@ -359,6 +359,28 @@ describe('create_knowledge_card tool', () => {
 })
 
 describe('search_cards tool', () => {
+  it('keeps personal goals and journal content out of tool text and details', async () => {
+    const { storage } = makeStorage({
+      filePath: join(await workspace(), 'search.pdf'),
+      contentHash: '0'.repeat(64),
+      pageCount: 1,
+      cards: ['sova:goal', 'sova:journal', '课程'].map((tag, index) => ({
+        card: {
+          id: String(index), title: tag, tags: ['其他', tag], relatedCardIds: [],
+          body: index === 2 ? '公开笔记' : '个人内容',
+          createdAt: '2026-01-01', updatedAt: '2026-01-01',
+        },
+        snippet: index === 2 ? '笔记' : '个人摘要',
+      })),
+    })
+    const tools = createAgentTools({
+      request: baseRequest({ role: 'researcher' }), storage, emit: collectEvents().emit,
+    })
+    const result = await tools.search_cards.execute('search', { query: '笔记' })
+    expect(contentText(result)).toContain('公开笔记')
+    expect(JSON.stringify(result)).not.toMatch(/sova:goal|sova:journal|个人内容|个人摘要/)
+  })
+
   it('limits result count and trims body/snippet excerpts to 300 characters', async () => {
     const longBody = 'b'.repeat(500)
     const longSnippet = 's'.repeat(500)

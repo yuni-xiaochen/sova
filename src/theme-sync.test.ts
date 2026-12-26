@@ -240,8 +240,9 @@ it('keeps the recovered disk theme and save error when rename fails after EACCES
 })
 
 it('keeps virtual sidebar rows in normal flow and wraps narrow confirm actions', async () => {
-  const css = await readFile('src/renderer/src/styles/globals.css', 'utf8')
-  expect(css).toContain('@container sidebar (max-width: 210px)')
+  const css = await readFile('src/renderer/src/styles/library.css', 'utf8')
+  expect(css).toContain('@container sidebar (width < 230px)')
+  expect(css).toMatch(/\.confirm-actions\s*\{\s*flex-wrap:\s*wrap/)
   expect(css).toMatch(/\.virtual-spacer\s*\{/)
   expect(css).not.toMatch(/\.virtual-(?:row|confirm)[^{]*\{[^}]*position:\s*absolute/s)
 })

@@ -1,7 +1,10 @@
 import {
   BookOpen,
-  ChevronRight,
+  BriefcaseBusiness,
   FileText,
+  FlaskConical,
+  GraduationCap,
+  Heart,
   Loader2,
   Plus,
   Trash2,
@@ -30,6 +33,14 @@ import {
   selectSpace,
 } from './actions.ts'
 import { NewSpaceForm } from './NewSpaceForm.tsx'
+
+const SPACE_ICONS = {
+  course: BookOpen,
+  research: FlaskConical,
+  exam: GraduationCap,
+  interest: Heart,
+  career: BriefcaseBusiness,
+}
 
 type ConfirmTarget = { type: 'space' | 'document'; id: string } | null
 
@@ -80,6 +91,7 @@ function ErrorBanner() {
 
 function SpaceRow({
   space,
+  showSelection,
   documentCount,
   confirming,
   pending,
@@ -88,6 +100,7 @@ function SpaceRow({
   onCancelDelete,
 }: {
   space: CourseSpace
+  showSelection: boolean
   documentCount: number
   confirming: boolean
   pending: boolean
@@ -96,15 +109,16 @@ function SpaceRow({
   onCancelDelete: () => void
 }) {
   const selected = useShell((s) => s.spaceId === space.id)
+  const Icon = SPACE_ICONS[space.category] ?? BookOpen
   return (
     <div className="library-item">
       <div className="row-wrap">
-        <Button className="row" aria-pressed={selected} onClick={() => selectSpace(space.id)}>
-          <BookOpen />
+        <Button className="row" aria-pressed={selected && showSelection} onClick={() => selectSpace(space.id)}>
+          <Icon />
           <span className="truncate" title={space.name}>
             {space.name}
           </span>
-          {selected && <ChevronRight className="sidebar-detail ml-auto" />}
+          <span aria-hidden="true" className="space-count ml-auto text-caption">{documentCount}</span>
         </Button>
         <button
           type="button"
@@ -316,7 +330,7 @@ function VirtualDocumentList({
   )
 }
 
-export function SidebarLibrary() {
+export function SidebarLibrary({ showDocuments = true }: { showDocuments?: boolean }) {
   const status = useShell((s) => s.status)
   const spaces = useShell((s) => s.spaces)
   const documents = useShell((s) => s.documents)
@@ -324,7 +338,7 @@ export function SidebarLibrary() {
   const importing = useShell((s) => s.importing)
   const hasNotice = useShell((s) => Boolean(s.notice))
   const hasError = useShell((s) => Boolean(s.actionError))
-  const [creating, setCreating] = useState(false)
+  const creating = useShell((s) => s.spaceFormOpen)
   const [formInstance, setFormInstance] = useState(0)
   const [formBusy, setFormBusy] = useState(false)
   const formInstanceRef = useRef(0)
@@ -378,28 +392,22 @@ export function SidebarLibrary() {
     spaceId ?? '',
   ].join(':')
 
-  function openForm() {
-    if (formBusy) return
-    const next = formInstanceRef.current + 1
-    formInstanceRef.current = next
-    setFormInstance(next)
-    setCreating(true)
-    setConfirm(null)
-  }
-
   function toggleForm() {
     if (formBusy) return
     if (creating) {
-      setCreating(false)
+      useShell.setState({ spaceFormOpen: false })
       setFormBusy(false)
     } else {
-      openForm()
+      formInstanceRef.current += 1
+      setFormInstance(formInstanceRef.current)
+      useShell.setState({ spaceFormOpen: true })
+      setConfirm(null)
     }
   }
 
   function handleFormDone(instanceId: number) {
     if (instanceId !== formInstanceRef.current) return
-    setCreating(false)
+    useShell.setState({ spaceFormOpen: false })
     setFormBusy(false)
   }
 
@@ -435,9 +443,9 @@ export function SidebarLibrary() {
     <div className="library">
       <NoticeBanner />
       <ErrorBanner />
-      <section className="library-section" aria-label="课程空间">
+      <section className="library-section" aria-label="我的空间">
         <div className="section-header">
-          <h2>课程空间</h2>
+          <h2>我的空间</h2>
           <button
             type="button"
             className="row-action add-space"
@@ -459,18 +467,12 @@ export function SidebarLibrary() {
           />
         )}
         {spaces.length === 0 ? (
-          <div className="empty-state">
-            <p>还没有课程或科研空间</p>
-            <p className="text-caption text-muted">先创建一个空间，再导入本地 PDF 开始伴读。</p>
-            <Button type="button" className="empty-action" onClick={openForm}>
-              <Plus />
-              创建第一个空间
-            </Button>
-          </div>
+          !creating && <p className="empty-state">还没有资料空间</p>
         ) : (
           spaces.map((space) => (
             <SpaceRow
               key={space.id}
+              showSelection={showDocuments}
               space={space}
               documentCount={documentsBySpace.get(space.id)?.length ?? 0}
               confirming={confirm?.type === 'space' && confirm.id === space.id}
@@ -483,39 +485,27 @@ export function SidebarLibrary() {
         )}
       </section>
 
-      {selectedSpace && (
-        <section className="library-section" aria-label="课程文档">
+      {selectedSpace && showDocuments && (
+        <section className="library-section" aria-label="空间文档">
           <div className="section-header">
             <h2>
-              课程文档 <span className="count">{items.length}</span>
+              空间文档 <span className="count">{items.length}</span>
             </h2>
             <Button
               type="button"
               className="import-button"
+              aria-label={importing ? '导入中…' : '导入 PDF'}
+              title="导入 PDF"
               disabled={importing}
               aria-busy={importing}
               onClick={() => void importPdf(selectedSpace.id)}
             >
               {importing ? <Loader2 className="spin" /> : <Upload />}
-              {importing ? '导入中…' : '导入 PDF'}
+              <span>{importing ? '导入中…' : '导入 PDF'}</span>
             </Button>
           </div>
           {items.length === 0 ? (
-            <div className="empty-state">
-              <p>这个空间还没有 PDF 文档</p>
-              <p className="text-caption text-muted">
-                导入本地教材或论文，阅读进度与批注会自动保存。
-              </p>
-              <Button
-                type="button"
-                className="empty-action"
-                disabled={importing}
-                onClick={() => void importPdf(selectedSpace.id)}
-              >
-                <Upload />
-                导入第一份 PDF
-              </Button>
-            </div>
+            <p className="empty-state">这个空间还没有 PDF 文档</p>
           ) : items.length > VIRTUAL_THRESHOLD ? (
             <VirtualDocumentList
               items={items}

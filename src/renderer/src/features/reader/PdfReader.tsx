@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ListTree, Minus, Plus } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ListTree, Maximize2, Minus, Plus } from 'lucide-react'
 import type { Highlight, StudyDocument } from '../../../../shared/index.ts'
 import { useShell } from '../shell/store.ts'
 import type { PendingJump } from '../shell/store.ts'
@@ -98,9 +98,11 @@ function Pages({
         >
           <ListTree />
         </button>
+        <span className="pdf-divider" />
         <button
           className="control"
           aria-label="上一页"
+          title="上一页"
           disabled={current === 1}
           onClick={() => navigate(current - 1)}
         >
@@ -127,34 +129,41 @@ function Pages({
         <button
           className="control"
           aria-label="下一页"
+          title="下一页"
           disabled={current === count}
           onClick={() => navigate(current + 1)}
         >
           <ChevronRight />
         </button>
+        <span className="pdf-divider" />
         <button
           className="control"
           aria-label="缩小"
+          title="缩小"
           disabled={scale <= 0.25}
           onClick={() => setZoom(Math.max(0.25, scale - 0.1))}
         >
           <Minus />
         </button>
-        <span>{Math.round(scale * 100)}%</span>
+        <span className="pdf-scale">{Math.round(scale * 100)}%</span>
         <button
           className="control"
           aria-label="放大"
+          title="放大"
           disabled={scale >= 4}
           onClick={() => setZoom(Math.min(4, scale + 0.1))}
         >
           <Plus />
         </button>
         <button
-          className="control px-2"
+          className="control fit-width"
+          aria-label="适合页宽"
+          title="适合页宽"
           aria-pressed={!zoom}
           onClick={() => setZoom(zoom ? undefined : 1)}
         >
-          适合页宽
+          <Maximize2 />
+          <span>适合页宽</span>
         </button>
       </div>
       <div className="pdf-body" ref={container}>

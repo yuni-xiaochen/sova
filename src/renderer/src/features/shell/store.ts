@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { saveSelection } from '../library/selectionStorage.ts'
+import type { Area, Destination, Editor } from '../workspace/entries.ts'
 import type {
   CourseSpace,
   StudyDocument,
@@ -32,6 +33,13 @@ export interface PendingJump {
 }
 
 interface ShellState {
+  view: Destination
+  area?: Area
+  day?: string
+  editor?: Editor
+  assistantOpen: boolean
+  settingsPage: 'appearance' | 'models' | 'keyboard'
+  navigate: (view: Destination, area?: Area, day?: string) => void
   pendingJump?: PendingJump
   pendingSelectionAction?: SelectionActionEvent
   jumpToAnchor: (
@@ -60,6 +68,7 @@ interface ShellState {
   spaceId?: string
   documentId?: string
   importing: boolean
+  spaceFormOpen: boolean
   notice?: LibraryNotice
   actionError?: string
   selectionVersion: number
@@ -73,8 +82,20 @@ interface ShellState {
 let jumpSequence = 0
 
 export const useShell = create<ShellState>((set, get) => ({
+  view: 'overview',
+  assistantOpen: false,
+  settingsPage: 'models',
+  navigate(view, area, day) {
+    set((state) => ({
+      view, area, day, assistantOpen: false,
+      selectionVersion: state.selectionVersion + 1,
+    }))
+  },
   dispatchSelectionAction(event) {
     set({
+      view: 'reader',
+      area: undefined,
+      day: undefined,
       inspectorCollapsed: false,
       tab: event.action === 'save-card' ? 'cards' : 'tutor',
       pendingSelectionAction: { ...event, id: crypto.randomUUID() },
@@ -122,7 +143,7 @@ export const useShell = create<ShellState>((set, get) => ({
       get().mutationVersion === mutationVersion
     const pendingJump = { id: crypto.randomUUID(), target, highlightId, rects }
     if (documentId === get().documentId) {
-      set({ pendingJump })
+      set({ pendingJump, view: 'reader', area: undefined, day: undefined })
       return
     }
     try {
@@ -151,6 +172,9 @@ export const useShell = create<ShellState>((set, get) => ({
       }
       set({
         pendingJump,
+        view: 'reader',
+        area: undefined,
+        day: undefined,
         documents: updated,
         documentId,
         spaceId: dest,
@@ -171,6 +195,7 @@ export const useShell = create<ShellState>((set, get) => ({
   spaces: [],
   documents: [],
   importing: false,
+  spaceFormOpen: false,
   selectionVersion: 0,
   mutationVersion: 0,
   cardsVersion: 0,
@@ -179,7 +204,7 @@ export const useShell = create<ShellState>((set, get) => ({
   },
   settingsOpen: false,
   setSettingsOpen(open) {
-    set({ settingsOpen: open })
+    set({ settingsOpen: open, settingsPage: 'models' })
   },
 }))
 

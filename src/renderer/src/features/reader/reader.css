@@ -9,10 +9,36 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
+.pdf-controls {
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-surface);
+  box-shadow: var(--line-bottom);
+}
+.pdf-divider {
+  width: var(--hairline);
+  height: var(--icon-size);
+  margin-inline: 6px;
+  background: var(--border-default);
+}
+.pdf-scale {
+  min-width: 4.5ch;
+  text-align: center;
+}
 .pdf-controls .control {
   min-width: var(--control-height);
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+.pdf-controls .fit-width {
+  margin-left: 8px;
+  padding-inline: 8px;
+}
+.pdf-controls .fit-width .lucide {
+  width: var(--icon-small);
+  height: var(--icon-small);
 }
 .pdf-controls [aria-pressed='true'],
 .pdf-controls [aria-expanded='true'] {
@@ -20,7 +46,7 @@
   color: var(--accent);
 }
 .pdf-controls input {
-  width: 4ch;
+  width: 5ch;
   height: var(--control-height);
   text-align: center;
   background: var(--bg-subtle);
@@ -161,6 +187,11 @@
 .selection-toolbar {
   z-index: var(--z-reader-toolbar);
   width: max-content;
+  border-radius: var(--radius-composer);
+}
+.selection-toolbar > .flex {
+  padding-right: 4px;
+  box-shadow: inset calc(-1 * var(--hairline)) 0 var(--border-default);
 }
 .pen {
   width: var(--control-height);
@@ -170,7 +201,7 @@
 .pen span {
   width: var(--icon-size);
   height: var(--icon-size);
-  border-radius: 50%;
+  border-radius: var(--radius-pill);
   box-shadow: var(--ring-card);
 }
 .outline-drawer {
@@ -179,13 +210,36 @@
   padding: 12px;
   width: min(280px, calc(100% - 16px));
 }
+.outline-drawer > strong {
+  display: block;
+  padding: 4px 8px 10px;
+  box-shadow: var(--line-bottom);
+}
+.outline-drawer > p {
+  margin: 16px 8px;
+}
+.outline-drawer .truncate {
+  flex: 1;
+}
 .outline-drawer ul {
   margin-top: 6px;
 }
 .outline-drawer ul ul {
   padding-left: 12px;
 }
-@container reader (width < 440px) {
+@container reader (width < 500px) {
+  .fit-width span {
+    display: none;
+  }
+  .pdf-controls .fit-width {
+    margin-left: 0;
+    padding-inline: 4px;
+  }
+  .pdf-divider {
+    margin-inline: 2px;
+  }
+}
+@container reader (width < 410px) {
   .pdf-controls,
   .selection-toolbar {
     gap: 1px;
