@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { pathToFileURL } from 'node:url'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStreamEvent, AgentTurnRequest } from '../shared/agent.ts'
 import type { StudyDocument } from '../shared/document.ts'
 import type { CardSearchResult, SearchCardsRequest } from '../shared/ipc.ts'
+import { extractPdfText, type PdfjsLike } from './pdf-extract.ts'
 import { buildEmptyPagePdf, buildTextPdf } from './pdf-fixtures.ts'
 import { readPdfContext } from './pdf-context.ts'
 import { AGENT_ROLES, AGENT_ROLE_LIST, roleTools } from './roles.ts'
@@ -334,7 +336,13 @@ describe('read_document_context tool and pdf-context worker', () => {
     expect(longResult.status).toBe('ok')
     expect(longResult.truncated).toBe(true)
     expect(longResult.text).toContain('内容已截断')
-    expect(longResult.text.length).toBeLessThan(4_100)
+    expect(longResult.text.length).toBeLessThanOrEqual(4_000)
+    expect(longResult.pages).toHaveLength(1)
+    expect(longResult.pages[0]!.truncated).toBe(true)
+    expect(longResult.pages[0]!.text.length).toBeLessThan(4_000)
+    expect(longResult.pages[0]!.text).toContain('内容已截断')
+    expect(longResult.text).toContain(longResult.pages[0]!.text)
+    expect(JSON.stringify(longResult.pages)).not.toContain('gradient '.repeat(700))
 
     const smallCap = await readPdfContext({
       storage: longStorage.storage,
@@ -345,8 +353,164 @@ describe('read_document_context tool and pdf-context worker', () => {
       workerUrl,
     })
     expect(smallCap.truncated).toBe(true)
-    expect(smallCap.text.length).toBeLessThan(340)
+    expect(smallCap.text.length).toBeLessThanOrEqual(300)
+    expect(smallCap.pages[0]!.truncated).toBe(true)
   }, 30_000)
+
+  it('prioritizes the target page budget and keeps text, pages, citations and details consistent', async () => {
+    const dir = await workspace()
+    const makePage = (marker: string) =>
+      [
+        `${marker} target page marker`,
+        ...Array.from({ length: 60 }, () => Array.from({ length: 10 }, () => marker).join(' ')),
+      ].join('\n')
+    const bytes = buildTextPdf([
+      makePage('aaa'),
+      makePage('TARGETTARGET'),
+      makePage('zzz'),
+    ])
+    const filePath = join(dir, 'multi-long.pdf')
+    await writeFile(filePath, bytes)
+    const { storage } = makeStorage({
+      filePath,
+      contentHash: sha256(bytes),
+      pageCount: 3,
+    })
+    const { events, emit } = collectEvents()
+    const tools = createAgentTools({
+      request: baseRequest({ currentPage: 2 }),
+      storage,
+      emit,
+      pdf: { workerUrl },
+    })
+    const result = await tools.read_document_context.execute('call-long', { page: 2, radius: 1 })
+    const details = result.details
+    expect(details.status).toBe('ok')
+    expect(details.truncated).toBe(true)
+    const byPage = new Map(details.pages.map((page) => [page.page, page]))
+    expect(byPage.get(2)?.text).toContain('TARGETTARGET')
+    expect(byPage.get(2)?.truncated).toBe(true)
+    expect(byPage.get(1)?.truncated).toBe(true)
+    expect(byPage.get(3)?.truncated).toBe(true)
+    const totalPageChars = details.pages.reduce((sum, page) => sum + page.text.length, 0)
+    expect(totalPageChars).toBeLessThanOrEqual(4_000)
+    expect(details.pages.find((page) => page.page === 2)!.text.length).toBeGreaterThan(
+      details.pages.find((page) => page.page === 1)!.text.length,
+    )
+    expect(details.pages.find((page) => page.page === 2)!.text.length).toBeGreaterThan(
+      details.pages.find((page) => page.page === 3)!.text.length,
+    )
+    const text = contentText(result)
+    expect(text).toEqual(details.text)
+    expect(text).toContain('TARGETTARGET')
+    expect(text).toContain(byPage.get(1)!.text.slice(0, 20))
+    expect(text.length).toBeLessThanOrEqual(4_000)
+    // Details must never retain untrimmed 4k+ raw page bodies.
+    expect(JSON.stringify(details)).not.toContain('aaa '.repeat(700))
+    expect(JSON.stringify(details)).not.toContain('zzz '.repeat(700))
+    const citations = events.filter((event) => event.type === 'citation.added')
+    const citedPages = citations.map((event) =>
+      event.type === 'citation.added' ? event.citation.anchor.page : -1,
+    )
+    expect(citedPages).toEqual(
+      details.pages.filter((page) => page.text.length > 0).map((page) => page.page),
+    )
+    for (const citation of citations) {
+      if (citation.type !== 'citation.added') continue
+      const page = byPage.get(citation.citation.anchor.page)!
+      expect(citation.citation.anchor.exactQuote.length).toBeGreaterThan(0)
+      expect(page.text.replace(/\s+/g, ' ')).toContain(
+        citation.citation.anchor.exactQuote.replace(/…$/, '').slice(0, 40),
+      )
+    }
+  }, 30_000)
+
+  it('calls loadingTask.destroy() exactly once and never relies on document.destroy()', async () => {
+    const dir = await workspace()
+    const bytes = buildTextPdf(['Fake pdfjs page'])
+    const filePath = join(dir, 'fake.pdf')
+    await writeFile(filePath, bytes)
+    const cleanup = vi.fn()
+    const destroy = vi.fn(async () => {})
+    const document = {
+      numPages: 1,
+      getPage: vi.fn(async () => ({
+        getTextContent: async () => ({ items: [{ str: 'Fake pdfjs page' }] }),
+        cleanup,
+      })),
+    }
+    const getDocument = vi.fn(() => ({
+      promise: Promise.resolve(document),
+      destroy,
+    }))
+    const fakePdfjs = {
+      GlobalWorkerOptions: { workerSrc: '' },
+      getDocument,
+    } as unknown as PdfjsLike
+    const response = await extractPdfText(
+      {
+        type: 'extract',
+        id: 7,
+        filePath,
+        expectedHash: sha256(bytes),
+        pages: [1],
+        targetPage: 1,
+        maxChars: 1_000,
+        cMapUrl: 'cmaps/',
+        standardFontDataUrl: 'fonts/',
+        workerSrc: 'worker.mjs',
+      },
+      { loadPdfjs: async () => fakePdfjs },
+    )
+    expect(response).toMatchObject({
+      type: 'result',
+      id: 7,
+      ok: true,
+      pageCount: 1,
+      pages: [{ page: 1, text: 'Fake pdfjs page', truncated: false }],
+    })
+    expect(cleanup).toHaveBeenCalledOnce()
+    expect(destroy).toHaveBeenCalledOnce()
+    expect('destroy' in document).toBe(false)
+  })
+
+  it('honors AbortSignal before and during worker execution', async () => {
+    const dir = await workspace()
+    const bytes = buildTextPdf(['Abortable page'])
+    const filePath = join(dir, 'abort.pdf')
+    await writeFile(filePath, bytes)
+    const { storage } = makeStorage({ filePath, contentHash: sha256(bytes), pageCount: 1 })
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(
+      readPdfContext({
+        storage,
+        authorizedDocumentId: 'doc-1',
+        page: 1,
+        signal: aborted.signal,
+        workerUrl,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    const stallPath = join(dir, 'stall-worker.mjs')
+    await writeFile(
+      stallPath,
+      `import { parentPort } from 'node:worker_threads';\nparentPort?.on('message', () => {});\n`,
+    )
+    const controller = new AbortController()
+    const started = Date.now()
+    const pending = readPdfContext({
+      storage,
+      authorizedDocumentId: 'doc-1',
+      page: 1,
+      timeoutMs: 10_000,
+      signal: controller.signal,
+      workerUrl: pathToFileURL(stallPath),
+    })
+    setTimeout(() => controller.abort(), 30)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(Date.now() - started).toBeLessThan(2_000)
+  }, 20_000)
 
   it('rejects documents whose stored path traverses a symlink or directory junction', async () => {
     const dir = await workspace()
@@ -422,7 +586,6 @@ describe('create_knowledge_card tool', () => {
       title: '  梯度下降  ',
       body: '  参数更新规则为 $\\theta_{t+1}=\\theta_t-\\eta\\nabla L$。  ',
       tags: [' 数学 ', '数学', '', '优化'],
-      sourceQuote: '  梯度更新公式  ',
       page: 2,
     })
     expect(contentText(result)).toContain('梯度下降')
@@ -433,12 +596,13 @@ describe('create_knowledge_card tool', () => {
     expect(event.draft.title).toBe('梯度下降')
     expect(event.draft.body).toContain('\\theta_{t+1}')
     expect(event.draft.tags).toEqual(['数学', '优化'])
+    // Same page and unchanged quote inherits original selection geometry.
     expect(event.draft.source).toMatchObject({
       documentId: 'doc-1',
       documentTitle: '优化方法讲义',
       page: 2,
-      exactQuote: '梯度更新公式',
-      quote: '梯度更新公式',
+      exactQuote: anchor.exactQuote,
+      quote: anchor.exactQuote,
       prefix: '前文',
       suffix: '后文',
       rects: anchor.rects,
@@ -448,17 +612,72 @@ describe('create_knowledge_card tool', () => {
 
     events.length = 0
     await tools.create_knowledge_card.execute('call-2', {
-      title: '另一张卡',
+      title: '替换引用',
+      body: '内容',
+      sourceQuote: '  梯度更新公式  ',
+      page: 2,
+    })
+    const replaced = events[0]
+    if (!replaced || replaced.type !== 'card.suggested') throw new Error('expected card draft')
+    expect(replaced.draft.source).toMatchObject({
+      page: 2,
+      exactQuote: '梯度更新公式',
+      quote: '梯度更新公式',
+    })
+    expect(replaced.draft.source?.rects).toBeUndefined()
+    expect(replaced.draft.source?.prefix).toBeUndefined()
+    expect(replaced.draft.source?.suffix).toBeUndefined()
+    expect(replaced.draft.source?.startOffset).toBeUndefined()
+    expect(replaced.draft.source?.endOffset).toBeUndefined()
+    expect(replaced.draft.tags).toEqual([])
+
+    events.length = 0
+    await tools.create_knowledge_card.execute('call-3', {
+      title: '换页卡片',
+      body: '内容',
+      page: 3,
+    })
+    const moved = events[0]
+    if (!moved || moved.type !== 'card.suggested') throw new Error('expected card draft')
+    expect(moved.draft.source).toMatchObject({
+      page: 3,
+      documentTitle: '优化方法讲义',
+      exactQuote: anchor.exactQuote,
+    })
+    expect(moved.draft.source?.rects).toBeUndefined()
+    expect(moved.draft.source?.prefix).toBeUndefined()
+    expect(moved.draft.source?.startOffset).toBeUndefined()
+
+    events.length = 0
+    await tools.create_knowledge_card.execute('call-4', {
+      title: '同样引用',
+      body: '内容',
+      sourceQuote: `  ${anchor.exactQuote}  `,
+      page: 2,
+    })
+    const sameQuote = events[0]
+    if (!sameQuote || sameQuote.type !== 'card.suggested') throw new Error('expected card draft')
+    expect(sameQuote.draft.source).toMatchObject({
+      page: 2,
+      exactQuote: anchor.exactQuote,
+      prefix: '前文',
+      suffix: '后文',
+      rects: anchor.rects,
+    })
+
+    events.length = 0
+    await tools.create_knowledge_card.execute('call-5', {
+      title: '越界页码',
       body: '内容',
       page: 99,
     })
-    const second = events[0]
-    if (!second || second.type !== 'card.suggested') throw new Error('expected card draft')
-    expect(second.draft.source).toMatchObject({
+    const clamped = events[0]
+    if (!clamped || clamped.type !== 'card.suggested') throw new Error('expected card draft')
+    expect(clamped.draft.source).toMatchObject({
       page: 3,
       documentTitle: '优化方法讲义',
     })
-    expect(second.draft.tags).toEqual([])
+    expect(clamped.draft.source?.rects).toBeUndefined()
   }, 20_000)
 
   it('omits source without document context and validates blank inputs', async () => {

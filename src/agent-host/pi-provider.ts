@@ -1,10 +1,7 @@
 import { Agent, type AgentEvent, type AgentTool } from '@mariozechner/pi-agent-core'
 import type { AssistantMessage, Message } from '@mariozechner/pi-ai'
-import type {
-  AgentProvider,
-  AgentStreamEvent,
-  AgentTurnRequest,
-} from '../shared/agent.ts'
+import type { AgentProvider, AgentStreamEvent, AgentTurnRequest } from '../shared/agent.ts'
+import { resolveAuthorizedDocumentId } from '../shared/agent.ts'
 import type { ModelProviderConfig, ModelProviderPresetId } from '../shared/ipc.ts'
 import {
   createEventMapper,
@@ -12,16 +9,22 @@ import {
   type MapperCustomEvent,
   type MapperSdkEvent,
 } from './event-mapper.ts'
+import { createVerifiedStreamFn } from './openai-stream.ts'
 import {
-  createPiModel,
   ProviderConfigurationError,
+  createPiModel,
   resolveProviderRoute,
   sanitizeErrorMessage,
 } from './providers.ts'
+import {
+  createStreamSecretRedactor,
+  redactSecretText,
+  redactSecretValue,
+  type StreamSecretRedactor,
+} from './redaction.ts'
 import { getAgentRole } from './roles.ts'
 import {
   createRoleTools,
-  authorizedDocumentId,
   type AgentToolPdfOptions,
   type AgentToolStorage,
 } from './tools.ts'
@@ -29,11 +32,12 @@ import {
 export interface PiTurnOptions {
   providerId: Exclude<ModelProviderPresetId, 'fake-agent'>
   config: Pick<ModelProviderConfig, 'label' | 'baseUrl' | 'model'>
+  /** Decrypted atomically with the route snapshot right before this turn starts. */
+  apiKey?: string
 }
 
 export interface PiAgentProviderDependencies {
   storage: AgentToolStorage
-  getProviderApiKey(providerId: ModelProviderPresetId): Promise<string | undefined>
   pdf?: AgentToolPdfOptions
   maxHistoryTurns?: number
   maxSessions?: number
@@ -127,7 +131,7 @@ export function buildUserPrompt(request: AgentTurnRequest): string {
   if (surrounding) {
     sections.push(`相邻上下文：\n${surrounding.slice(0, MAX_PROMPT_CONTEXT_CHARS)}`)
   }
-  const documentId = authorizedDocumentId(request)
+  const documentId = resolveAuthorizedDocumentId(request)
   if (documentId) {
     const page = request.selection?.page ?? request.currentPage
     sections.push(
@@ -137,9 +141,68 @@ export function buildUserPrompt(request: AgentTurnRequest): string {
   return sections.join('\n\n')
 }
 
+function mapAgentEvent(
+  event: AgentEvent,
+  redactors: {
+    text: StreamSecretRedactor
+    thinking: StreamSecretRedactor
+    tool: StreamSecretRedactor
+  },
+  secret: string,
+): MapperSdkEvent {
+  if (event.type === 'message_update') {
+    const inner = event.assistantMessageEvent
+    if (inner.type === 'text_delta') {
+      const delta = redactors.text.push(inner.delta)
+      return delta
+        ? { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } }
+        : { type: 'message_update' }
+    }
+    if (inner.type === 'thinking_delta') {
+      const delta = redactors.thinking.push(inner.delta)
+      return delta
+        ? { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta } }
+        : { type: 'message_update' }
+    }
+    if (inner.type === 'text_end') {
+      const flushed = redactors.text.flush()
+      return flushed
+        ? { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: flushed } }
+        : { type: 'message_update' }
+    }
+    if (inner.type === 'thinking_end') {
+      const flushed = redactors.thinking.flush()
+      return flushed
+        ? {
+            type: 'message_update',
+            assistantMessageEvent: { type: 'thinking_delta', delta: flushed },
+          }
+        : { type: 'message_update' }
+    }
+    if (inner.type === 'toolcall_delta') {
+      // Cross-chunk detection for secrets echoed inside tool arguments; final arguments are
+      // also sanitized before execution and before entering session history.
+      redactors.tool.push(inner.delta)
+      return { type: 'message_update' }
+    }
+    if (inner.type === 'toolcall_end') {
+      redactors.tool.flush()
+      return { type: 'message_update' }
+    }
+    return { type: 'message_update' }
+  }
+  if (event.type === 'tool_execution_start') {
+    return { ...event, args: redactSecretValue(event.args, secret) }
+  }
+  if (event.type === 'tool_execution_end') {
+    return { ...event, result: redactSecretValue(event.result, secret) }
+  }
+  return event as unknown as MapperSdkEvent
+}
+
 /**
  * Pi Agent SDK backed provider. Keeps bounded, in-memory conversation history per
- * sessionId; cancelled or failed turns never pollute that history.
+ * sessionId; cancelled, failed or transport-truncated turns never pollute that history.
  */
 export class PiAgentProvider implements AgentProvider {
   readonly id = 'pi-agent'
@@ -148,6 +211,8 @@ export class PiAgentProvider implements AgentProvider {
   private readonly maxHistoryTurns: number
   private readonly maxSessions: number
   private readonly now?: () => string
+  private disposed = false
+  private readonly streamFn = createVerifiedStreamFn()
 
   constructor(private readonly deps: PiAgentProviderDependencies) {
     this.maxHistoryTurns = Math.max(1, deps.maxHistoryTurns ?? 10)
@@ -173,6 +238,8 @@ export class PiAgentProvider implements AgentProvider {
   }
 
   dispose() {
+    if (this.disposed) return
+    this.disposed = true
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
     this.sessions.clear()
@@ -230,11 +297,12 @@ export class PiAgentProvider implements AgentProvider {
       role: request.role,
       now: this.now,
       sanitizeError: (message) => sanitizeErrorMessage(message, secret),
+      sanitizeText: (text) => redactSecretText(text, secret),
     })
     const push = (events: AgentStreamEvent[]) => {
       for (const event of events) queue.push(event)
     }
-    const emit = (event: MapperCustomEvent) => push(mapper.emit(event))
+    const emit = (event: MapperCustomEvent) => push(mapper.emit(redactSecretValue(event, secret)))
     const forwardAbort = () => controller.abort(outerSignal?.reason)
     if (outerSignal?.aborted) forwardAbort()
     else outerSignal?.addEventListener('abort', forwardAbort, { once: true })
@@ -242,6 +310,7 @@ export class PiAgentProvider implements AgentProvider {
     const run = (async () => {
       try {
         push(mapper.open())
+        if (this.disposed) throw new ProviderConfigurationError('模型服务已关闭')
         if (controller.signal.aborted) {
           failed = true
           push(mapper.cancel())
@@ -250,13 +319,7 @@ export class PiAgentProvider implements AgentProvider {
         if (!options) throw new ProviderConfigurationError('模型服务配置缺失')
         const route = resolveProviderRoute(options.providerId, options.config)
         const model = createPiModel(route)
-
-        let apiKey: string | undefined
-        try {
-          apiKey = await this.deps.getProviderApiKey(options.providerId)
-        } catch {
-          throw new ProviderConfigurationError('读取 API Key 失败，请检查本地安全存储。')
-        }
+        const apiKey = options.apiKey?.trim()
         secret = apiKey
         if (!apiKey) throw new ProviderConfigurationError('尚未配置 API Key，请在模型设置中填写。')
         if (controller.signal.aborted) {
@@ -265,17 +328,24 @@ export class PiAgentProvider implements AgentProvider {
           return
         }
 
-        const documentId = authorizedDocumentId(request)
+        const documentId = resolveAuthorizedDocumentId(request)
         this.releaseStaleDocumentSessions(request.sessionId, documentId)
         this.rememberDocument(request.sessionId, documentId)
         const history = this.readHistory(request.sessionId)
+        const redactText = (text: string) => redactSecretText(text, apiKey)
         const tools: AgentTool<any, any>[] = createRoleTools({
           request,
           storage: this.deps.storage,
           emit,
           signal: controller.signal,
           pdf: this.deps.pdf,
+          redactText,
         })
+        const redactors = {
+          text: createStreamSecretRedactor(apiKey),
+          thinking: createStreamSecretRedactor(apiKey),
+          tool: createStreamSecretRedactor(apiKey),
+        }
         const agent = new Agent({
           initialState: {
             systemPrompt: getAgentRole(request.role).systemPrompt,
@@ -285,14 +355,44 @@ export class PiAgentProvider implements AgentProvider {
             thinkingLevel: 'off',
           },
           getApiKey: () => apiKey,
+          streamFn: this.streamFn,
+          transformContext: async (messages) => redactSecretValue(messages, apiKey),
           sessionId: request.sessionId,
         })
         const onAbort = () => agent.abort()
         agentAbort = onAbort
         if (controller.signal.aborted) agent.abort()
         else controller.signal.addEventListener('abort', onAbort, { once: true })
+        const flushRedactors = () => {
+          const textRest = redactors.text.flush()
+          if (textRest) {
+            push(
+              mapper.push({
+                type: 'message_update',
+                assistantMessageEvent: { type: 'text_delta', delta: textRest },
+              }),
+            )
+          }
+          const thinkingRest = redactors.thinking.flush()
+          if (thinkingRest) {
+            push(
+              mapper.push({
+                type: 'message_update',
+                assistantMessageEvent: { type: 'thinking_delta', delta: thinkingRest },
+              }),
+            )
+          }
+          redactors.tool.flush()
+        }
         const unsubscribe = agent.subscribe((event: AgentEvent) => {
-          push(mapper.push(event as unknown as MapperSdkEvent))
+          if (
+            event.type === 'message_end' ||
+            event.type === 'turn_end' ||
+            event.type === 'agent_end'
+          ) {
+            flushRedactors()
+          }
+          push(mapper.push(mapAgentEvent(event, redactors, apiKey)))
         })
         try {
           await agent.prompt(buildUserPrompt(request))
@@ -301,6 +401,7 @@ export class PiAgentProvider implements AgentProvider {
           failed = true
           push(mapper.fail('PROVIDER_ERROR', sanitizeErrorMessage(error, apiKey)))
         } finally {
+          flushRedactors()
           unsubscribe()
           controller.signal.removeEventListener('abort', onAbort)
           agentAbort = undefined
@@ -333,7 +434,11 @@ export class PiAgentProvider implements AgentProvider {
           push(mapper.complete())
         }
         if (!failed && mapper.outcome === 'completed') {
-          this.appendHistory(request.sessionId, documentId, newMessages)
+          this.appendHistory(
+            request.sessionId,
+            documentId,
+            redactSecretValue(newMessages, apiKey),
+          )
         }
       } catch (error) {
         failed = true

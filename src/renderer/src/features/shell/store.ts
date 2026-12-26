@@ -45,6 +45,9 @@ interface ShellState {
   progressVersion: ReadonlyMap<string, number>
   snapshotProgress: (id: string, page: number, count?: number) => number
   patchDocument: (doc: StudyDocument, version?: number) => void
+  /** Live reader page updated immediately on navigation, independent of the 350ms save debounce. */
+  livePage?: { documentId: string; page: number }
+  setLivePage: (documentId: string, page: number) => void
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
   themeError: boolean
@@ -102,6 +105,12 @@ export const useShell = create<ShellState>((set, get) => ({
     set((state) => ({
       documents: state.documents.map((item) => (item.id === doc.id ? doc : item)),
     }))
+  },
+  livePage: undefined,
+  setLivePage(documentId, page) {
+    const current = get().livePage
+    if (current?.documentId === documentId && current.page === page) return
+    set({ livePage: { documentId, page } })
   },
   async jumpToAnchor(target, highlightId, rects) {
     const sequence = ++jumpSequence

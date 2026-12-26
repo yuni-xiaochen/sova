@@ -68,9 +68,18 @@ const SCRIPTS: Record<AgentRoleId, RoleScript> = {
 export class FakeAgentProvider implements AgentProvider {
   readonly id = 'fake-agent'
   private readonly chunkDelayMs: number
+  private readonly controllers = new Set<AbortController>()
+  private disposed = false
 
   constructor(chunkDelayMs = 20) {
     this.chunkDelayMs = chunkDelayMs
+  }
+
+  dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    for (const controller of [...this.controllers]) controller.abort()
+    this.controllers.clear()
   }
 
   async *streamTurn(
@@ -83,31 +92,34 @@ export class FakeAgentProvider implements AgentProvider {
       role: request.role,
       startedAt: new Date().toISOString(),
     }
-
-    const quote = request.selection?.exactQuote?.trim() || request.prompt.trim()
-    const page = Math.max(1, Math.trunc(request.selection?.page ?? request.currentPage ?? 1))
-    const docId = request.selection?.documentId ?? request.documentId ?? 'demo-doc'
-    const script = SCRIPTS[request.role] ?? SCRIPTS.tutor
-
-    yield {
-      type: 'delta.thinking',
-      turnId: request.turnId,
-      text: script.thinking(page),
-    }
-    if (!(await sleep(this.chunkDelayMs, signal))) {
+    if (this.disposed) {
       yield {
         type: 'turn.error',
         turnId: request.turnId,
         code: 'CANCELLED',
-        message: 'Turn cancelled',
+        message: 'Provider disposed',
       }
       return
     }
+    const controller = new AbortController()
+    this.controllers.add(controller)
+    const forwardAbort = () => controller.abort(signal?.reason)
+    if (signal?.aborted) forwardAbort()
+    else signal?.addEventListener('abort', forwardAbort, { once: true })
+    const stop = { signal: controller.signal }
+    try {
+      const quote = request.selection?.exactQuote?.trim() || request.prompt.trim()
+      const page = Math.max(1, Math.trunc(request.selection?.page ?? request.currentPage ?? 1))
+      const boundDocumentId = request.selection?.documentId ?? request.documentId
+      const hasDocument = Boolean(boundDocumentId && boundDocumentId.trim())
+      const script = SCRIPTS[request.role] ?? SCRIPTS.tutor
 
-    const chunks = script.chunks(quote)
-    for (const chunk of chunks) {
-      yield { type: 'delta.text', turnId: request.turnId, text: chunk }
-      if (!(await sleep(this.chunkDelayMs, signal))) {
+      yield {
+        type: 'delta.thinking',
+        turnId: request.turnId,
+        text: script.thinking(page),
+      }
+      if (!(await sleep(this.chunkDelayMs, stop.signal))) {
         yield {
           type: 'turn.error',
           turnId: request.turnId,
@@ -116,53 +128,71 @@ export class FakeAgentProvider implements AgentProvider {
         }
         return
       }
-    }
 
-    yield {
-      type: 'citation.added',
-      turnId: request.turnId,
-      citation: {
-        label: `原文档 P.${page}`,
-        anchor: { documentId: docId, page, exactQuote: quote },
-      },
-    }
-
-    const hasSource = Boolean(request.selection || request.documentId)
-    const source = hasSource
-      ? {
-          documentId: docId,
-          documentTitle: '当前文档',
-          page,
-          exactQuote: quote,
-          quote,
-          ...(request.selection
-            ? {
-                prefix: request.selection.prefix,
-                suffix: request.selection.suffix,
-                startOffset: request.selection.startOffset,
-                endOffset: request.selection.endOffset,
-                rects: request.selection.rects,
-              }
-            : {}),
+      const chunks = script.chunks(quote)
+      for (const chunk of chunks) {
+        yield { type: 'delta.text', turnId: request.turnId, text: chunk }
+        if (!(await sleep(this.chunkDelayMs, stop.signal))) {
+          yield {
+            type: 'turn.error',
+            turnId: request.turnId,
+            code: 'CANCELLED',
+            message: 'Turn cancelled',
+          }
+          return
         }
-      : undefined
-    const draft: AgentCardDraft = {
-      title: `${script.cardPrefix}：${quote.slice(0, 24)}`,
-      body: chunks.join(''),
-      tags: [request.role, request.action ?? 'note'],
-      ...(source ? { source } : {}),
-    }
+      }
 
-    yield {
-      type: 'card.suggested',
-      turnId: request.turnId,
-      draft,
-    }
+      if (hasDocument) {
+        yield {
+          type: 'citation.added',
+          turnId: request.turnId,
+          citation: {
+            label: `原文档 P.${page}`,
+            anchor: { documentId: boundDocumentId!, page, exactQuote: quote },
+          },
+        }
+      }
 
-    yield {
-      type: 'turn.completed',
-      turnId: request.turnId,
-      completedAt: new Date().toISOString(),
+      const source = hasDocument
+        ? {
+            documentId: boundDocumentId!,
+            documentTitle: '当前文档',
+            page,
+            exactQuote: quote,
+            quote,
+            ...(request.selection
+              ? {
+                  prefix: request.selection.prefix,
+                  suffix: request.selection.suffix,
+                  startOffset: request.selection.startOffset,
+                  endOffset: request.selection.endOffset,
+                  rects: request.selection.rects,
+                }
+              : {}),
+          }
+        : undefined
+      const draft: AgentCardDraft = {
+        title: `${script.cardPrefix}：${quote.slice(0, 24)}`,
+        body: chunks.join(''),
+        tags: [request.role, request.action ?? 'note'],
+        ...(source ? { source } : {}),
+      }
+
+      yield {
+        type: 'card.suggested',
+        turnId: request.turnId,
+        draft,
+      }
+
+      yield {
+        type: 'turn.completed',
+        turnId: request.turnId,
+        completedAt: new Date().toISOString(),
+      }
+    } finally {
+      this.controllers.delete(controller)
+      signal?.removeEventListener('abort', forwardAbort)
     }
   }
 }

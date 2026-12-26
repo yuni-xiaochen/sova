@@ -101,7 +101,11 @@ function installApi(options: ApiOptions = {}) {
   })
   const on = vi.fn((_channel: string, listener: (payload: AgentStreamPushEvent) => void) => {
     listeners.push(listener)
-    return unsubscribe
+    return () => {
+      unsubscribe()
+      const index = listeners.indexOf(listener)
+      if (index >= 0) listeners.splice(index, 1)
+    }
   })
   vi.stubGlobal('sova', { invoke, on })
   return {
@@ -402,13 +406,21 @@ describe('AgentChatPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空会话' }))
     await waitFor(() => expect(document.querySelectorAll('.agent-message').length).toBe(0))
     expect(screen.getByText('我该如何阅读这一页？')).toBeVisible()
+    expect(api.invoke).toHaveBeenCalledWith(
+      'agent.cancelTurn',
+      expect.objectContaining({ sessionId: 'doc', clearSession: true }),
+    )
     fireEvent.click(screen.getByText('我该如何阅读这一页？'))
     await waitFor(() =>
       expect(
         api.invoke.mock.calls.filter(([channel]) => channel === 'agent.startTurn'),
       ).toHaveLength(2),
     )
-    expect(lastStartRequest(api).sessionId).toBe('doc#1')
+    const nextSessionId = lastStartRequest(api).sessionId
+    expect(nextSessionId).not.toBe('doc')
+    expect(nextSessionId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    )
   })
 
   it('handles selection actions, tool pills, citation jumps and card drafts', async () => {
@@ -716,7 +728,7 @@ describe('ModelSettingsDialog', () => {
     expect(screen.getByLabelText('Model')).toHaveAttribute('placeholder', 'gpt-4o-mini')
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'file:///etc/passwd' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
-    expect(await screen.findByText('请输入有效的 http(s) Base URL')).toBeVisible()
+    expect(await screen.findByText('Base URL 仅支持 http 或 https 协议')).toBeVisible()
 
     fireEvent.change(screen.getByLabelText('Base URL'), {
       target: { value: 'https://gateway.example/v1' },

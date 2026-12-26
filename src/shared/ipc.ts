@@ -135,6 +135,8 @@ export interface StartAgentTurnResponse {
 export interface CancelAgentTurnRequest {
   sessionId: string
   turnId: string
+  /** 取消当前 turn 并释放该 sessionId 的运行期对话历史（用于清空会话）。 */
+  clearSession?: boolean
 }
 
 export interface CancelAgentTurnResponse {

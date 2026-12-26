@@ -33,6 +33,7 @@ interface TurnChannel {
 function createHost(options: { honorAbort?: boolean } = {}) {
   const channels = new Map<string, TurnChannel>()
   const clearDocumentSessions = vi.fn()
+  const clearSession = vi.fn()
   const host: AgentHostPort = {
     async *streamTurn(request, signal) {
       const key = `${request.sessionId}\u0000${request.turnId}`
@@ -80,11 +81,13 @@ function createHost(options: { honorAbort?: boolean } = {}) {
       }
     },
     clearDocumentSessions,
+    clearSession,
   }
   return {
     host,
     channels,
     clearDocumentSessions,
+    clearSession,
     channel(sessionId: string, turnId: string) {
       return channels.get(`${sessionId}\u0000${turnId}`)
     },
@@ -401,6 +404,122 @@ describe('agent turn lifecycle over AgentHost', () => {
       'turn.started',
       'turn.error',
     ])
+  })
+
+  it('clears only the requested sessionId on cancelTurn with clearSession and keeps normal cancel history', async () => {
+    const { host, clearSession, channel } = createHost()
+    const agent = createAgent(() => {}, host)
+    const view = sender()
+    expect(
+      await agent['agent.cancelTurn'](
+        { sessionId: 'old-session', turnId: 'missing', clearSession: true },
+        view as unknown as WebContents,
+      ),
+    ).toEqual({ turnId: 'missing', cancelled: false })
+    expect(clearSession).toHaveBeenCalledWith('old-session')
+    expect(clearSession).toHaveBeenCalledTimes(1)
+
+    const ids = { sessionId: 'active-session', turnId: 'active-turn' }
+    const starting = agent['agent.startTurn'](
+      { ...ids, role: 'tutor', prompt: '解释' },
+      view as unknown as WebContents,
+    )
+    channel(ids.sessionId, ids.turnId)!.push(started(ids.turnId))
+    await starting
+    expect(
+      await agent['agent.cancelTurn'](
+        { ...ids, clearSession: true },
+        view as unknown as WebContents,
+      ),
+    ).toEqual({ turnId: ids.turnId, cancelled: true })
+    expect(clearSession).toHaveBeenLastCalledWith('active-session')
+    expect(
+      view.send.mock.calls.filter(([, payload]) => payload.event.type === 'turn.error'),
+    ).toHaveLength(1)
+
+    clearSession.mockClear()
+    const normalIds = { sessionId: 'normal-session', turnId: 'normal-turn' }
+    const startingNormal = agent['agent.startTurn'](
+      { ...normalIds, role: 'tutor', prompt: '解释' },
+      view as unknown as WebContents,
+    )
+    channel(normalIds.sessionId, normalIds.turnId)!.push(started(normalIds.turnId))
+    await startingNormal
+    expect(
+      await agent['agent.cancelTurn'](normalIds, view as unknown as WebContents),
+    ).toEqual({ turnId: normalIds.turnId, cancelled: true })
+    expect(clearSession).not.toHaveBeenCalled()
+  })
+
+  it('rejects conflicting documentId and selection.documentId before touching the host', async () => {
+    const { host } = createHost()
+    const agent = createAgent(() => {}, host)
+    const view = sender()
+    await expect(
+      agent['agent.startTurn'](
+        {
+          sessionId: 'conflict',
+          turnId: 'turn',
+          role: 'tutor',
+          prompt: '解释',
+          documentId: 'doc-b',
+          selection: { documentId: 'doc-a', page: 1, exactQuote: '原句' },
+        },
+        view as unknown as WebContents,
+      ),
+    ).rejects.toMatchObject({ error: { code: 'INVALID_INPUT' } })
+    expect(view.send).not.toHaveBeenCalled()
+    expect(view.listenerCount('destroyed')).toBe(0)
+  })
+
+  it('dispose closes the turn entry and aborts validating and streaming turns', async () => {
+    const gate = deferred()
+    const { host, channel } = createHost()
+    const agent = createAgent(
+      (selection) => (selection.documentId === 'doc-a' ? gate.promise : undefined),
+      host,
+    )
+    const view = sender()
+    const validating = agent['agent.startTurn'](
+      {
+        sessionId: 'doc-a',
+        turnId: 'validating',
+        role: 'tutor',
+        prompt: '解释',
+        selection: { documentId: 'doc-a', page: 1, exactQuote: '原句' },
+      },
+      view as unknown as WebContents,
+    )
+    const streamIds = { sessionId: 'stream-session', turnId: 'stream-turn' }
+    const startingStream = agent['agent.startTurn'](
+      { ...streamIds, role: 'tutor', prompt: '解释', documentId: 'doc-stream' },
+      view as unknown as WebContents,
+    )
+    const streamChannel = channel(streamIds.sessionId, streamIds.turnId)!
+    streamChannel.push(started(streamIds.turnId))
+    await startingStream
+    expect(streamChannel.aborted()).toBe(false)
+
+    agent.dispose()
+    expect(streamChannel.aborted()).toBe(true)
+    expect(agent.dispose).toBeTypeOf('function')
+    gate.resolve()
+    await expect(validating).resolves.toEqual({ sessionId: 'doc-a', turnId: 'validating' })
+    expect(view.listenerCount('destroyed')).toBe(0)
+    expect(view.send.mock.calls.some(([, payload]) => payload.event.type === 'turn.started' && payload.sessionId === 'doc-a')).toBe(false)
+
+    await expect(
+      agent['agent.startTurn'](
+        { sessionId: 'after-dispose', turnId: 'n', role: 'tutor', prompt: '解释' },
+        view as unknown as WebContents,
+      ),
+    ).rejects.toMatchObject({ error: { code: 'CANCELLED' } })
+    streamChannel.push({ type: 'delta.text', turnId: streamIds.turnId, text: 'disposed' })
+    await flush()
+    expect(view.send.mock.calls.some(([, payload]) => payload.event.text === 'disposed')).toBe(false)
+    expect(
+      agent['agent.cancelTurn'](streamIds, view as unknown as WebContents),
+    ).toEqual({ turnId: streamIds.turnId, cancelled: false })
   })
 
   it('isolates events whose turnId does not match the active turn', async () => {

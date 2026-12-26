@@ -2,7 +2,7 @@ import { Check, Loader2, Save } from 'lucide-react'
 import type { AgentCardDraft, CardSourceRef, DocumentAnchor } from '../../../../shared/index.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
-import { MarkdownContent } from './MarkdownContent.tsx'
+import { LazyMarkdownContent } from './LazyMarkdownContent.tsx'
 
 interface CardDraftCardProps {
   draft: AgentCardDraft
@@ -50,7 +50,7 @@ export function CardDraftCard({ draft, status, onSave }: CardDraftCardProps) {
         )}
       </header>
       <div className="agent-card-body">
-        <MarkdownContent text={draft.body} />
+        <LazyMarkdownContent text={draft.body} />
       </div>
       <footer className="agent-card-footer">
         {source && (

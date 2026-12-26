@@ -140,6 +140,7 @@ it('debounces page updates, guards IME and flushes the original id on switch', a
   expect(input()).toHaveValue('1')
   next()
   next()
+  expect(useShell.getState().livePage).toEqual({ documentId: 'a', page: 3 })
   await act(async () => vi.advanceTimersByTimeAsync(349))
   expect(invoke).not.toHaveBeenCalledWith('documents.updateProgress', expect.anything())
   await act(async () => vi.advanceTimersByTimeAsync(1))

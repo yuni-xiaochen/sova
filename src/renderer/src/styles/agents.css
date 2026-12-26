@@ -37,7 +37,7 @@
 .agent-provider .lucide { width: 12px; height: 12px; }
 
 .agent-provider-dot {
-  width: 6px; height: 6px; flex: none; border-radius: 999px; background: var(--text-faint);
+  width: 6px; height: 6px; flex: none; border-radius: var(--radius-pill); background: var(--text-faint);
 }
 
 .agent-provider-dot[data-running='true'] {
@@ -50,6 +50,19 @@
   min-height: 0; overflow: auto; padding: 14px 12px 20px;
   overflow-wrap: anywhere; user-select: text;
 }
+
+.agent-list { display: flex; flex-direction: column; }
+.agent-row { display: flex; flex-direction: column; min-width: 0; }
+.agent-row[data-role='user'] { align-items: flex-end; }
+.agent-virtual-spacer { width: 100%; flex: none; pointer-events: none; }
+.agent-markdown-fallback { white-space: pre-wrap; }
+.agent-blocked-image {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: var(--radius-control);
+  background: var(--bg-subtle); box-shadow: var(--ring-card);
+  color: var(--text-secondary); font-size: var(--text-caption);
+}
+.agent-blocked-image a { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
 
 .agent-empty {
   display: flex; flex-direction: column; align-items: flex-start;
@@ -121,6 +134,7 @@
 .agent-tool[data-state='running'] .lucide { color: var(--accent); }
 .agent-tool[data-state='done'] .lucide { color: var(--success); }
 .agent-tool[data-state='failed'] .lucide { color: var(--danger); }
+.agent-tool[data-state='cancelled'] .lucide { color: var(--text-muted); }
 .agent-tool-summary {
   overflow: hidden; color: var(--text-muted);
   text-overflow: ellipsis; white-space: nowrap;
@@ -140,10 +154,10 @@
   line-height: 1.4; color: var(--text-primary);
 }
 
-.agent-markdown h1 { font-size: 1.25em; }
-.agent-markdown h2 { font-size: 1.15em; }
-.agent-markdown h3 { font-size: 1.05em; }
-.agent-markdown h4, .agent-markdown h5, .agent-markdown h6 { font-size: 1em; }
+.agent-markdown h1 { font-size: var(--text-markdown-h1); }
+.agent-markdown h2 { font-size: var(--text-markdown-h2); }
+.agent-markdown h3 { font-size: var(--text-markdown-h3); }
+.agent-markdown h4, .agent-markdown h5, .agent-markdown h6 { font-size: var(--text-markdown-h4); }
 .agent-markdown ul { list-style: disc; padding-left: 1.3em; }
 .agent-markdown ol { list-style: decimal; padding-left: 1.4em; }
 .agent-markdown li { margin-block: 0.2em; }
@@ -179,7 +193,7 @@
 
 .agent-markdown th { background: var(--bg-subtle); font-weight: var(--weight-medium); }
 .agent-markdown a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-.agent-markdown .katex { font-size: 1.04em; }
+.agent-markdown .katex { font-size: var(--text-katex); }
 
 .agent-markdown .katex-display {
   margin: 0.6em 0; padding: 2px 0; overflow-x: auto; overflow-y: hidden;
@@ -228,7 +242,7 @@
 .agent-running { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
 
 .agent-running-dot {
-  width: 6px; height: 6px; flex: none; border-radius: 999px; background: var(--accent);
+  width: 6px; height: 6px; flex: none; border-radius: var(--radius-pill); background: var(--accent);
   animation: agent-breathe calc(var(--duration-slow) * 3) ease-in-out infinite alternate;
 }
 

@@ -147,17 +147,18 @@ async function collect(stream: AsyncIterable<AgentStreamEvent>) {
   return events
 }
 
-const options = (baseUrl: string, providerId: 'deepseek' | 'openai-compatible' = 'openai-compatible') => ({
+const options = (
+  baseUrl: string,
+  apiKey?: string,
+  providerId: 'deepseek' | 'openai-compatible' = 'openai-compatible',
+) => ({
   providerId,
   config: { label: 'Mock', baseUrl, model: 'mock-model' },
+  ...(apiKey !== undefined ? { apiKey } : {}),
 })
 
-function providerWith(apiKey: string | undefined, storage: AgentToolStorage = emptyStorage()) {
-  return new PiAgentProvider({
-    storage,
-    getProviderApiKey: async () => apiKey,
-    pdf: { workerUrl },
-  })
+function providerWith(storage: AgentToolStorage = emptyStorage()) {
+  return new PiAgentProvider({ storage, pdf: { workerUrl } })
 }
 
 describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
@@ -171,9 +172,9 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
         chunk({}, 'stop'),
       ])
     })
-    const provider = providerWith('sk-test-key')
+    const provider = providerWith()
     const events = await collect(
-      provider.streamTurn(turnRequest(), undefined, options(server.url)),
+      provider.streamTurn(turnRequest(), undefined, options(server.url, 'sk-test-key')),
     )
     expect(events.map((event) => event.type)).toEqual([
       'turn.started',
@@ -274,7 +275,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
         chunk({}, 'stop'),
       ])
     })
-    const provider = providerWith('sk-tools-key', makeStorage(document))
+    const provider = providerWith(makeStorage(document))
     const selection = {
       documentId: 'doc-tools',
       page: 1,
@@ -290,7 +291,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
           selection,
         }),
         undefined,
-        options(server.url),
+        options(server.url, 'sk-tools-key'),
       ),
     )
     expect(server.requests).toHaveLength(3)
@@ -384,13 +385,13 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
         chunk({}, 'stop'),
       ])
     })
-    const provider = providerWith('sk-abort-key')
+    const provider = providerWith()
     const controller = new AbortController()
     const events: AgentStreamEvent[] = []
     for await (const event of provider.streamTurn(
       turnRequest({ sessionId: 'session-abort', turnId: 'turn-abort', prompt: '第一次提问' }),
       controller.signal,
-      options(server.url),
+      options(server.url, 'sk-abort-key'),
     )) {
       events.push(event)
       if (event.type === 'delta.text') controller.abort()
@@ -405,7 +406,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
       provider.streamTurn(
         turnRequest({ sessionId: 'session-abort', turnId: 'turn-next', prompt: '继续提问' }),
         undefined,
-        options(server.url),
+        options(server.url, 'sk-abort-key'),
       ),
     )
     expect(followUp.map((event) => event.type)).toEqual([
@@ -435,9 +436,9 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
         }),
       )
     })
-    const provider = providerWith(secret)
+    const provider = providerWith()
     const events = await collect(
-      provider.streamTurn(turnRequest({ turnId: 'turn-error' }), undefined, options(server.url)),
+      provider.streamTurn(turnRequest({ turnId: 'turn-error' }), undefined, options(server.url, secret)),
     )
     expect(events.map((event) => event.type)).toEqual(['turn.started', 'turn.error'])
     const error = events[1] as Extract<AgentStreamEvent, { type: 'turn.error' }>
@@ -452,17 +453,17 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
       sendSse(response, [chunk({ role: 'assistant', content: 'unexpected' }), chunk({}, 'stop')])
     })
     const missingKey = await collect(
-      providerWith(undefined).streamTurn(turnRequest({ turnId: 'no-key' }), undefined, options(server.url)),
+      providerWith().streamTurn(turnRequest({ turnId: 'no-key' }), undefined, options(server.url)),
     )
     expect(missingKey.map((event) => event.type)).toEqual(['turn.started', 'turn.error'])
     expect(missingKey[1]).toMatchObject({ code: 'PROVIDER_ERROR' })
     expect((missingKey[1] as { message: string }).message).toContain('API Key')
 
     const badUrl = await collect(
-      providerWith('sk-key').streamTurn(
+      providerWith().streamTurn(
         turnRequest({ turnId: 'bad-url' }),
         undefined,
-        options('file:///etc/passwd'),
+        options('file:///etc/passwd', 'sk-key'),
       ),
     )
     expect(badUrl.map((event) => event.type)).toEqual(['turn.started', 'turn.error'])
@@ -478,12 +479,12 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
         chunk({}, 'stop'),
       ])
     })
-    const provider = providerWith('sk-history-key')
+    const provider = providerWith()
     const first = await collect(
       provider.streamTurn(
         turnRequest({ sessionId: 'session-role', turnId: 'r1', role: 'tutor', prompt: '第一问' }),
         undefined,
-        options(server.url),
+        options(server.url, 'sk-history-key'),
       ),
     )
     expect(first.at(-1)?.type).toBe('turn.completed')
@@ -491,7 +492,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
       provider.streamTurn(
         turnRequest({ sessionId: 'session-role', turnId: 'r2', role: 'researcher', prompt: '第二问' }),
         undefined,
-        options(server.url),
+        options(server.url, 'sk-history-key'),
       ),
     )
     expect(second.at(-1)?.type).toBe('turn.completed')
@@ -515,7 +516,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
         chunk({}, 'stop'),
       ])
     })
-    const provider = providerWith('sk-bound-key')
+    const provider = providerWith()
     for (let turn = 0; turn < 12; turn++) {
       const events = await collect(
         provider.streamTurn(
@@ -526,7 +527,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
             documentId: 'doc-bound',
           }),
           undefined,
-          options(server.url),
+          options(server.url, 'sk-bound-key'),
         ),
       )
       expect(events.at(-1)?.type).toBe('turn.completed')
@@ -547,7 +548,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
           documentId: 'doc-bound',
         }),
         undefined,
-        options(server.url),
+        options(server.url, 'sk-bound-key'),
       ),
     )
     expect(afterClear.at(-1)?.type).toBe('turn.completed')
@@ -565,7 +566,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
           documentId: 'doc-bound',
         }),
         undefined,
-        options(server.url),
+        options(server.url, 'sk-bound-key'),
       ),
     )
     expect(fresh.at(-1)?.type).toBe('turn.completed')
@@ -582,7 +583,7 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
           documentId: 'doc-bound',
         }),
         undefined,
-        options(server.url),
+        options(server.url, 'sk-bound-key'),
       ),
     )
     expect(oldAgain.at(-1)?.type).toBe('turn.completed')
@@ -590,5 +591,26 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
     expect(oldAgainMessages).toHaveLength(1)
     expect(JSON.stringify(oldAgainMessages)).not.toContain('清空后的问题')
     expect(JSON.stringify(oldAgainMessages)).not.toContain('新会话提问')
+
+    provider.clearSession('session-bound')
+    const afterClearSession = await collect(
+      provider.streamTurn(
+        turnRequest({
+          sessionId: 'session-bound',
+          turnId: 'turn-after-clear-session',
+          prompt: '清空会话后',
+          documentId: 'doc-bound',
+        }),
+        undefined,
+        options(server.url, 'sk-bound-key'),
+      ),
+    )
+    expect(afterClearSession.at(-1)?.type).toBe('turn.completed')
+    const afterClearMessages = server.requests[15]!.body.messages.filter(
+      (m) => m.role !== 'system',
+    )
+    expect(afterClearMessages).toHaveLength(1)
+    expect(JSON.stringify(afterClearMessages)).toContain('清空会话后')
+    expect(JSON.stringify(afterClearMessages)).not.toContain('旧会话重新进入')
   }, 20_000)
 })

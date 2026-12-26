@@ -12,8 +12,16 @@ interface AgentComposerProps {
 export function AgentComposer({ running, disabled, onSend, onStop }: AgentComposerProps) {
   const [value, setValue] = useState('')
   const composing = useRef(false)
+  const interrupted = useRef(false)
 
   function submit() {
+    if (composing.current) return
+    // A blur during IME composition may skip compositionend; swallow the immediate
+    // submit of that same gesture and recover on the next deliberate action.
+    if (interrupted.current) {
+      interrupted.current = false
+      return
+    }
     const text = value.trim()
     if (!text || running || disabled) return
     setValue('')
@@ -35,12 +43,25 @@ export function AgentComposer({ running, disabled, onSend, onStop }: AgentCompos
         rows={2}
         value={value}
         disabled={disabled}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={(event) => {
+          interrupted.current = false
+          setValue(event.target.value)
+        }}
+        onFocus={() => {
+          interrupted.current = false
+        }}
         onCompositionStart={() => {
           composing.current = true
+          interrupted.current = false
         }}
         onCompositionEnd={() => {
           composing.current = false
+        }}
+        onBlur={() => {
+          if (composing.current) {
+            composing.current = false
+            interrupted.current = true
+          }
         }}
         onKeyDown={(event) => {
           if (event.key !== 'Enter' || event.shiftKey) return
@@ -56,7 +77,15 @@ export function AgentComposer({ running, disabled, onSend, onStop }: AgentCompos
           <span>停止生成</span>
         </Button>
       ) : (
-        <Button type="submit" className="agent-send primary" disabled={disabled || !value.trim()}>
+        <Button
+          type="submit"
+          className="agent-send primary"
+          disabled={disabled || !value.trim()}
+          onMouseDown={(event) => {
+            // Keep textarea focus (and active IME composition) when clicking send mid-composition.
+            if (composing.current) event.preventDefault()
+          }}
+        >
           <Send />
           <span>发送</span>
         </Button>

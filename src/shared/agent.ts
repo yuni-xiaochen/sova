@@ -26,6 +26,26 @@ export interface AgentCardDraft extends Pick<KnowledgeCard, 'title' | 'body' | '
   source?: CardSourceRef
 }
 
+/**
+ * Single authorization rule shared by IPC registration, tool access, prompt context
+ * and history cleanup. Conflicting document IDs are rejected (undefined) so callers
+ * can never register a cascade target that differs from the document tools may read.
+ */
+export function hasConflictingDocumentIds(
+  request: Pick<AgentTurnRequest, 'documentId' | 'selection'>,
+): boolean {
+  const field = request.documentId?.trim()
+  const selected = request.selection?.documentId?.trim()
+  return Boolean(field && selected && field !== selected)
+}
+
+export function resolveAuthorizedDocumentId(
+  request: Pick<AgentTurnRequest, 'documentId' | 'selection'>,
+): string | undefined {
+  if (hasConflictingDocumentIds(request)) return undefined
+  return request.selection?.documentId?.trim() || request.documentId?.trim() || undefined
+}
+
 export type AgentStreamEvent =
   | { type: 'turn.started'; turnId: string; role: AgentRoleId; startedAt: string }
   | { type: 'delta.thinking'; turnId: string; text: string }

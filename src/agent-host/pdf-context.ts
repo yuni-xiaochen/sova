@@ -2,7 +2,6 @@ import { stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { documentIdentity, hasPdfExtension, matchesDocument } from '../main/pdf-file.ts'
 import type { StudyDocument } from '../shared/document.ts'
 import type {
   PdfTextWorkerPage,
@@ -60,6 +59,8 @@ export interface PdfContextResult {
 
 export const DEFAULT_PDF_TIMEOUT_MS = 10_000
 export const DEFAULT_PDF_MAX_CHARS = 4_000
+export const EMPTY_PAGE_NOTE = '（本页未提取到可读文本，可能是扫描图片）'
+export const TRUNCATED_PAGE_NOTE = '（内容因长度限制已省略）'
 
 function abortError() {
   const error = new Error('Aborted')
@@ -171,20 +172,42 @@ function formatContext(
   page: number,
   pageCount: number,
   pages: PdfTextWorkerPage[],
-  maxChars: number,
 ) {
   let text = `《${documentTitle}》第 ${page} 页上下文（共 ${pageCount} 页）：\n`
   for (const item of pages) {
-    text += `\n【第 ${item.page} 页】\n${item.text || '（本页未提取到可读文本，可能是扫描图片）'}\n`
+    const body =
+      item.text ||
+      (item.truncated ? TRUNCATED_PAGE_NOTE : EMPTY_PAGE_NOTE)
+    text += `\n【第 ${item.page} 页】\n${body}\n`
   }
-  if (text.length <= maxChars) return { text, truncated: false }
-  return { text: text.slice(0, Math.max(0, maxChars)) + '\n…（内容已截断）', truncated: true }
+  return text
+}
+
+function contentBudget(
+  documentTitle: string,
+  page: number,
+  pageCount: number,
+  requestedPages: number[],
+  maxChars: number,
+) {
+  const header = `《${documentTitle}》第 ${page} 页上下文（共 ${pageCount} 页）：\n`
+  const pageHeaders = requestedPages.reduce(
+    (sum, item) => sum + `\n【第 ${item} 页】\n\n`.length,
+    0,
+  )
+  const reservePerPage = Math.max(EMPTY_PAGE_NOTE.length, TRUNCATED_PAGE_NOTE.length) + 2
+  return Math.max(
+    100,
+    maxChars - header.length - pageHeaders - reservePerPage * requestedPages.length,
+  )
 }
 
 /**
  * Reads page text around the document authorized for the current turn.
- * Never accepts filesystem paths or arbitrary document IDs; missing, encrypted,
- * or scanned files return structured fallback data instead of throwing.
+ * Path identity, one-time read, content hash verification and PDF.js extraction all
+ * happen on the same byte buffer inside a disposable worker controlled by the turn's
+ * timeout and AbortSignal. Missing, encrypted, or scanned files return structured
+ * fallback data instead of throwing.
  */
 export async function readPdfContext(options: ReadPdfContextOptions): Promise<PdfContextResult> {
   const { storage, authorizedDocumentId, signal } = options
@@ -223,57 +246,24 @@ export async function readPdfContext(options: ReadPdfContextOptions): Promise<Pd
   const page = clampPage(requestedPage, pageCount)
   const radius = options.radius === 1 ? 1 : 0
   const requestedPages: number[] = []
-  for (let candidate = Math.max(1, page - radius); candidate <= Math.min(pageCount, page + radius); candidate++) {
+  for (
+    let candidate = Math.max(1, page - radius);
+    candidate <= Math.min(pageCount, page + radius);
+    candidate++
+  ) {
     requestedPages.push(candidate)
   }
 
-  const filePath = resolve(fileRecord.filePath)
-  if (!hasPdfExtension(filePath)) {
-    return baseResult('invalid', {
-      documentId: authorizedDocumentId,
-      documentTitle,
-      page,
-      pageCount,
-      message: '文档文件类型无效，无法读取正文。',
-    })
-  }
-  let identity
-  try {
-    identity = await documentIdentity(filePath)
-  } catch {
-    identity = null
-  }
-  if (!identity) {
-    return baseResult('invalid', {
-      documentId: authorizedDocumentId,
-      documentTitle,
-      page,
-      pageCount,
-      message: '文档文件缺失、路径不安全或已被替换，无法读取正文。',
-    })
-  }
-  let matches = false
-  try {
-    matches = await matchesDocument(filePath, fileRecord.contentHash)
-  } catch {
-    matches = false
-  }
-  if (!matches) {
-    return baseResult('invalid', {
-      documentId: authorizedDocumentId,
-      documentTitle,
-      page,
-      pageCount,
-      message: '文档文件内容已变化或无法校验，请重新导入后再试。',
-    })
-  }
-  throwIfAborted(signal)
-
+  const effectiveMaxChars = Math.max(200, Math.trunc(options.maxChars ?? DEFAULT_PDF_MAX_CHARS))
+  const budget = contentBudget(documentTitle, page, pageCount, requestedPages, effectiveMaxChars)
   const assets = await resolvePdfAssets(options.assets)
   const outcome = await runPdfWorker(
     {
-      filePath,
+      filePath: resolve(fileRecord.filePath),
+      expectedHash: fileRecord.contentHash,
       pages: requestedPages,
+      targetPage: page,
+      maxChars: budget,
       cMapUrl: assets.cMapUrl,
       standardFontDataUrl: assets.standardFontDataUrl,
       workerSrc: assets.workerSrc,
@@ -299,21 +289,26 @@ export async function readPdfContext(options: ReadPdfContextOptions): Promise<Pd
     })
   }
   if (outcome.kind === 'error' || !outcome.response.ok) {
-    const reason = outcome.kind === 'response' && !outcome.response.ok ? outcome.response.reason : 'error'
-    const status: PdfContextStatus =
-      reason === 'encrypted'
-        ? 'encrypted'
-        : reason === 'invalid'
-          ? 'invalid'
-          : reason === 'empty'
-            ? 'empty'
-            : 'error'
-    const message =
-      status === 'encrypted'
-        ? '该 PDF 已加密，无法读取正文。'
-        : status === 'invalid'
-          ? '文档文件缺失或已损坏，无法读取正文。'
-          : '读取文档上下文失败，请稍后重试。'
+    const reason =
+      outcome.kind === 'response' && !outcome.response.ok ? outcome.response.reason : 'error'
+    let status: PdfContextStatus = 'error'
+    let message = '读取文档上下文失败，请稍后重试。'
+    if (reason === 'encrypted') {
+      status = 'encrypted'
+      message = '该 PDF 已加密，无法读取正文。'
+    } else if (reason === 'unsafe' || reason === 'missing') {
+      status = 'invalid'
+      message = '文档文件缺失、路径不安全或已被替换，无法读取正文。'
+    } else if (reason === 'modified') {
+      status = 'invalid'
+      message = '文档文件内容已变化或无法校验，请重新导入后再试。'
+    } else if (reason === 'invalid') {
+      status = 'invalid'
+      message = '文档文件缺失或已损坏，无法读取正文。'
+    } else if (reason === 'empty') {
+      status = 'empty'
+      message = '未从该页提取到可读文本（可能是扫描版 PDF）。'
+    }
     return baseResult(status, {
       documentId: authorizedDocumentId,
       documentTitle,
@@ -324,9 +319,12 @@ export async function readPdfContext(options: ReadPdfContextOptions): Promise<Pd
   }
 
   const workerPageCount = Math.max(1, outcome.response.pageCount || pageCount)
-  const pages = outcome.response.pages.map((item) => ({ page: item.page, text: item.text.trim() }))
-  const maxChars = Math.max(200, Math.trunc(options.maxChars ?? DEFAULT_PDF_MAX_CHARS))
-  const formatted = formatContext(documentTitle, page, workerPageCount, pages, maxChars)
+  const pages: PdfTextWorkerPage[] = outcome.response.pages.map((item) => ({
+    page: item.page,
+    text: item.text.trim(),
+    truncated: item.truncated === true,
+  }))
+  const text = formatContext(documentTitle, page, workerPageCount, pages)
   if (!pages.some((item) => item.text.length > 0)) {
     return baseResult('empty', {
       documentId: authorizedDocumentId,
@@ -334,8 +332,8 @@ export async function readPdfContext(options: ReadPdfContextOptions): Promise<Pd
       page,
       pageCount: workerPageCount,
       pages,
-      text: formatted.text,
-      truncated: formatted.truncated,
+      text,
+      truncated: outcome.response.truncated,
       message: '未从该页提取到可读文本（可能是扫描版 PDF）。',
     })
   }
@@ -345,7 +343,7 @@ export async function readPdfContext(options: ReadPdfContextOptions): Promise<Pd
     page,
     pageCount: workerPageCount,
     pages,
-    text: formatted.text,
-    truncated: formatted.truncated,
+    text,
+    truncated: outcome.response.truncated,
   })
 }

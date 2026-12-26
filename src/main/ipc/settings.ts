@@ -420,7 +420,54 @@ export async function openSettings(
         }
       })
     },
+    /**
+     * Atomically snapshots the active provider route and its decrypted API key inside one
+     * serialized settings task, so a concurrent settings.update() can never pair a new
+     * gateway configuration with a credential stored for an older configuration.
+     */
+    getActiveProviderAccess(): Promise<ProviderAccessSnapshot> {
+      return enqueue(async () => {
+        try {
+          await prepareRead()
+          const active = current.activeProvider
+          const secretIds = new Set(await secrets.list())
+          let apiKey: string | undefined
+          if (active !== 'fake-agent') {
+            const encrypted = await secrets.get(active)
+            if (encrypted) {
+              try {
+                apiKey = cipher.decryptString(Buffer.from(encrypted))
+              } catch {
+                throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot decrypt API key' })
+              }
+            }
+          }
+          const provider = current.providers[active]
+          const config: ModelProviderConfig = {
+            id: active,
+            label: provider.label,
+            baseUrl: provider.baseUrl,
+            model: provider.model,
+            hasApiKey: secretIds.has(active),
+          }
+          return {
+            activeProvider: active,
+            config,
+            ...(apiKey !== undefined ? { apiKey } : {}),
+          }
+        } catch (error) {
+          if (error instanceof RequestError) throw error
+          throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read provider access' })
+        }
+      })
+    },
   }
+}
+
+export interface ProviderAccessSnapshot {
+  activeProvider: ModelProviderPresetId
+  config: ModelProviderConfig
+  apiKey?: string
 }
 
 export type Settings = Awaited<ReturnType<typeof openSettings>>

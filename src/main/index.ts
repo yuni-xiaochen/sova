@@ -114,15 +114,22 @@ function manageQuit(
   storage: ReturnType<typeof createStorageClient>,
   getSettings: () => Settings | undefined,
   getAgentHost?: () => AgentHost | undefined,
+  disposeAgentIpc?: () => void,
 ) {
   let closed = false
   let closing: Promise<void> | undefined
   function beginClose() {
     closing ??= (async () => {
       try {
+        // Close IPC entry first and abort validating/streaming turn controllers.
+        disposeAgentIpc?.()
+      } catch {
+        // Agent IPC teardown must not block quit.
+      }
+      try {
         getAgentHost?.()?.dispose()
       } catch {
-        // Agent teardown must not block quit.
+        // Agent host teardown must not block quit.
       }
       try {
         const settings = getSettings()
@@ -167,7 +174,13 @@ async function start() {
   )
   let activeSettings: Settings | undefined
   let agentHost: AgentHost | undefined
-  manageQuit(storage, () => activeSettings, () => agentHost)
+  let disposeAgentIpc: (() => void) | undefined
+  manageQuit(
+    storage,
+    () => activeSettings,
+    () => agentHost,
+    () => disposeAgentIpc?.(),
+  )
   const cipher = createElectronSecretCipher(safeStorage)
   const settings = await openSettings(userData, applyTheme, {
     cipher,
@@ -177,7 +190,15 @@ async function start() {
   agentHost = createAgentHost({ storage, settings })
   applyTheme(settings.getTheme())
   nativeTheme.on('updated', refreshBackground)
-  registerIpc(ipcMain, settings, () => win?.webContents, storage, choosePdfFile, agentHost)
+  const ipcLifecycle = registerIpc(
+    ipcMain,
+    settings,
+    () => win?.webContents,
+    storage,
+    choosePdfFile,
+    agentHost,
+  )
+  disposeAgentIpc = ipcLifecycle.dispose
   installMenu(async (theme) => {
     try {
       await settings.update({ theme })

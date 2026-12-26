@@ -52,6 +52,7 @@ export function useDocument(doc: StudyDocument) {
       void write(page)
     }
     progress.current = (page) => {
+      useShell.getState().setLivePage(documentId, page)
       pending = page
       window.clearTimeout(timer)
       timer = window.setTimeout(flush, 350)
@@ -62,6 +63,7 @@ export function useDocument(doc: StudyDocument) {
       const pdf = await openPdfDocument(documentId, controller.signal, fail)
       if (!active()) return
       const page = Math.min(pdf.numPages, Math.max(1, lastReadPage))
+      useShell.getState().setLivePage(documentId, page)
       if (pdf.numPages !== pageCount) await write(page, pdf.numPages)
       if (!active()) return
       const [first, marks] = await Promise.all([

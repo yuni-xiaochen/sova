@@ -19,7 +19,11 @@ export function registerIpc(
   const requirePage = (anchor: Parameters<StorageService['requirePage']>[0]) =>
     storage.requirePage(anchor)
   const host = agentHost ?? createAgentHost({ storage, settings })
-  const { cancelDocumentTurns, ...agentHandlers } = createAgent(requirePage, host)
+  const {
+    cancelDocumentTurns,
+    dispose: disposeAgent,
+    ...agentHandlers
+  } = createAgent(requirePage, host)
   const handlers: Handlers = {
     ...createStorageHandlers(storage, {
       choosePdfFile,
@@ -45,4 +49,10 @@ export function registerIpc(
     )
   }
   Object.values(IPC_INVOKE_CHANNELS).forEach(register)
+  return {
+    dispose() {
+      disposeAgent()
+      if (!agentHost) host.dispose()
+    },
+  }
 }

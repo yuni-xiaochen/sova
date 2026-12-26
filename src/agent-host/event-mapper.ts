@@ -37,6 +37,7 @@ export interface EventMapperOptions {
   role: AgentRoleId
   now?: () => string
   sanitizeError?: (message: string) => string
+  sanitizeText?: (text: string) => string
 }
 
 export interface AgentEventMapper {
@@ -87,6 +88,7 @@ export function summarizeToolCall(toolName: string, args: unknown): string | und
 export function createEventMapper(options: EventMapperOptions): AgentEventMapper {
   const now = options.now ?? (() => new Date().toISOString())
   const sanitizeError = options.sanitizeError ?? ((message: string) => message)
+  const sanitizeText = options.sanitizeText ?? ((text: string) => text)
   const toolSummaries = new Map<string, string | undefined>()
   let started = false
   let terminal: MapperOutcome | undefined
@@ -158,18 +160,27 @@ export function createEventMapper(options: EventMapperOptions): AgentEventMapper
           const inner = event.assistantMessageEvent
           if (!inner) break
           if (inner.type === 'text_delta' && typeof inner.delta === 'string' && inner.delta) {
-            output.push({ type: 'delta.text', turnId: options.turnId, text: inner.delta })
+            output.push({
+              type: 'delta.text',
+              turnId: options.turnId,
+              text: sanitizeText(inner.delta),
+            })
           } else if (
             inner.type === 'thinking_delta' &&
             typeof inner.delta === 'string' &&
             inner.delta
           ) {
-            output.push({ type: 'delta.thinking', turnId: options.turnId, text: inner.delta })
+            output.push({
+              type: 'delta.thinking',
+              turnId: options.turnId,
+              text: sanitizeText(inner.delta),
+            })
           }
           break
         }
         case 'tool_execution_start': {
-          const summary = summarizeToolCall(event.toolName, event.args)
+          const rawSummary = summarizeToolCall(event.toolName, event.args)
+          const summary = rawSummary === undefined ? undefined : sanitizeText(rawSummary)
           toolSummaries.set(event.toolCallId, summary)
           output.push({
             type: 'tool.started',
@@ -190,7 +201,7 @@ export function createEventMapper(options: EventMapperOptions): AgentEventMapper
             toolCallId: event.toolCallId,
             toolName: event.toolName,
             ok: event.isError !== true,
-            ...(summary ? { summary } : {}),
+            ...(summary ? { summary: sanitizeText(summary) } : {}),
           })
           break
         }

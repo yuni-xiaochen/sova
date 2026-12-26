@@ -25,7 +25,7 @@ export interface AgentToolItem {
   toolCallId: string
   toolName: string
   summary?: string
-  state: 'running' | 'done' | 'failed'
+  state: 'running' | 'done' | 'failed' | 'cancelled'
 }
 
 export interface AgentCardItem {
@@ -128,16 +128,13 @@ export const EMPTY_SESSION: AgentSession = {
 function createSession(key: string): AgentSession {
   return {
     key,
-    sessionId: key,
+    // Global (no-document) sessions must never reuse a fixed identifier across reloads.
+    sessionId: key === 'global' ? crypto.randomUUID() : key,
     generation: 0,
     role: 'tutor',
     messages: [],
     running: false,
   }
-}
-
-function nextSessionId(key: string, generation: number) {
-  return generation === 0 ? key : `${key}#${generation}`
 }
 
 export function describeProvider(settings: AppSettings): ProviderSummary {
@@ -258,6 +255,14 @@ function updateCard(
   }))
 }
 
+function settleTools(message: AgentMessage, state: AgentToolItem['state']): AgentMessage {
+  if (!message.tools.some((tool) => tool.state === 'running')) return message
+  return {
+    ...message,
+    tools: message.tools.map((tool) => (tool.state === 'running' ? { ...tool, state } : tool)),
+  }
+}
+
 function findActiveSession(state: AgentState, sessionId: string, turnId: string) {
   for (const session of Object.values(state.sessions)) {
     if (session.activeTurn?.sessionId === sessionId && session.activeTurn.turnId === turnId) {
@@ -345,7 +350,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       messages: [
         ...session.messages.map((message) =>
           session.activeTurn?.assistantMessageId === message.id && message.pending
-            ? { ...message, pending: false, cancelled: true }
+            ? settleTools({ ...message, pending: false, cancelled: true }, 'cancelled')
             : message,
         ),
         userMessage,
@@ -380,11 +385,19 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         sessions: {
           ...latest.sessions,
           [input.sessionKey]: {
-            ...updateMessage(afterFlush, assistantId, (message) => ({
-              ...message,
-              pending: false,
-              error: error instanceof Error && error.message ? error.message : '请求失败，请稍后重试。',
-            })),
+            ...updateMessage(afterFlush, assistantId, (message) =>
+              settleTools(
+                {
+                  ...message,
+                  pending: false,
+                  error:
+                    error instanceof Error && error.message
+                      ? error.message
+                      : '请求失败，请稍后重试。',
+                },
+                'failed',
+              ),
+            ),
             running: false,
             activeTurn: undefined,
           },
@@ -427,11 +440,9 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       sessions: {
         ...latest.sessions,
         [sessionKey]: {
-          ...updateMessage(flushed, turn.assistantMessageId, (message) => ({
-            ...message,
-            pending: false,
-            cancelled: true,
-          })),
+          ...updateMessage(flushed, turn.assistantMessageId, (message) =>
+            settleTools({ ...message, pending: false, cancelled: true }, 'cancelled'),
+          ),
           running: false,
           activeTurn: undefined,
           notice: undefined,
@@ -450,25 +461,16 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   async clearSession(sessionKey) {
     const session = get().sessions[sessionKey]
     if (!session) return
-    if (session.activeTurn) {
-      const turn = session.activeTurn
-      try {
-        await window.sova.invoke('agent.cancelTurn', {
-          sessionId: turn.sessionId,
-          turnId: turn.turnId,
-        })
-      } catch {
-        // Clearing the local transcript must remain available even if cancel fails.
-      }
-    }
+    const oldTurn = session.activeTurn
+    const oldSessionId = session.sessionId
     for (const [key, entry] of [...pendingDeltas]) {
       if (entry.sessionKey === sessionKey) pendingDeltas.delete(key)
     }
-    const current = get().sessions[sessionKey]
-    if (!current) return
-    const generation = current.generation + 1
+    // Rotate the session id synchronously before any await so a new turn started while
+    // the old cancel request is in flight can never be wiped by its late response.
+    const nextSessionId = crypto.randomUUID()
     set((latest) => {
-      const base = latest.sessions[sessionKey] ?? current
+      const base = latest.sessions[sessionKey] ?? session
       return {
         sessions: {
           ...latest.sessions,
@@ -479,12 +481,21 @@ export const useAgentStore = create<AgentState>((set, get) => ({
             running: false,
             activeTurn: undefined,
             notice: undefined,
-            generation,
-            sessionId: nextSessionId(sessionKey, generation),
+            generation: base.generation + 1,
+            sessionId: nextSessionId,
           },
         },
       }
     })
+    try {
+      await window.sova.invoke('agent.cancelTurn', {
+        sessionId: oldSessionId,
+        turnId: oldTurn?.turnId ?? crypto.randomUUID(),
+        clearSession: true,
+      })
+    } catch {
+      // Clearing the local transcript must remain available even if cancel/cleanup fails.
+    }
   },
 
   async saveCard(sessionKey, messageId, cardId) {
@@ -635,7 +646,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
               ...state.sessions,
               [sessionKey]: {
                 ...updateMessage(active, messageId, (message) => ({
-                  ...message,
+                  ...settleTools(message, 'failed'),
                   pending: false,
                 })),
                 running: false,
@@ -648,13 +659,16 @@ export const useAgentStore = create<AgentState>((set, get) => ({
             sessions: {
               ...state.sessions,
               [sessionKey]: {
-                ...updateMessage(active, messageId, (message) => ({
-                  ...message,
-                  pending: false,
-                  ...(event.code === 'CANCELLED'
-                    ? { cancelled: true }
-                    : { error: event.message || '模型服务请求失败，请稍后重试。' }),
-                })),
+                ...updateMessage(active, messageId, (message) => {
+                  const cancelled = event.code === 'CANCELLED'
+                  return {
+                    ...settleTools(message, cancelled ? 'cancelled' : 'failed'),
+                    pending: false,
+                    ...(cancelled
+                      ? { cancelled: true }
+                      : { error: event.message || '模型服务请求失败，请稍后重试。' }),
+                  }
+                }),
                 running: false,
                 activeTurn: undefined,
               },

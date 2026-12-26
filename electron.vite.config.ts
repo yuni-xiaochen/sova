@@ -53,6 +53,7 @@ export default defineConfig({
         external: [
           'better-sqlite3',
           '@mariozechner/pi-ai',
+          '@mariozechner/pi-ai/openai-completions',
           '@mariozechner/pi-agent-core',
           'typebox',
           'pdfjs-dist',

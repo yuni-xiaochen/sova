@@ -1,6 +1,7 @@
 import type { AgentTool } from '@mariozechner/pi-agent-core'
 import { Type } from 'typebox'
 import type { AgentTurnRequest, AgentStreamEvent } from '../shared/agent.ts'
+import { resolveAuthorizedDocumentId } from '../shared/agent.ts'
 import type { StudyDocument } from '../shared/document.ts'
 import type { CardSearchResult, SearchCardsRequest } from '../shared/ipc.ts'
 import type { CardSourceRef } from '../shared/knowledge.ts'
@@ -29,12 +30,11 @@ export interface AgentToolRuntime {
   emit: (event: Extract<AgentStreamEvent, { type: 'citation.added' | 'card.suggested' }>) => void
   signal?: AbortSignal
   pdf?: AgentToolPdfOptions
+  /** Optional current-turn secret redactor applied to model arguments and emitted data. */
+  redactText?: (text: string) => string
 }
 
-export function authorizedDocumentId(request: AgentTurnRequest): string | undefined {
-  const id = request.selection?.documentId ?? request.documentId
-  return typeof id === 'string' && id.trim() ? id : undefined
-}
+export const authorizedDocumentId = resolveAuthorizedDocumentId
 
 function truncateChars(text: string, max: number) {
   const chars = Array.from(text)
@@ -75,10 +75,38 @@ function describeContextFailure(result: PdfContextResult): string {
 
 export function createAgentTools(runtime: AgentToolRuntime) {
   const { request, storage, emit, signal } = runtime
-  const documentId = authorizedDocumentId(request)
+  const documentId = resolveAuthorizedDocumentId(request)
   const selection =
-    request.selection && request.selection.documentId === documentId ? request.selection : undefined
+    request.selection && request.selection.documentId.trim() === documentId
+      ? request.selection
+      : undefined
   const fallbackPage = selection?.page ?? request.currentPage ?? 1
+  const redact = runtime.redactText ?? ((text: string) => text)
+
+  function sanitizeArgsValue(value: unknown): unknown {
+    if (!runtime.redactText) return value
+    if (typeof value === 'string') return runtime.redactText(value)
+    if (Array.isArray(value)) return value.map(sanitizeArgsValue)
+    if (value && typeof value === 'object') {
+      const proto = Object.getPrototypeOf(value)
+      if (proto === Object.prototype || proto === null) {
+        const output: Record<string, unknown> = {}
+        for (const [key, item] of Object.entries(value)) output[key] = sanitizeArgsValue(item)
+        return output
+      }
+    }
+    return value
+  }
+
+  function sanitizePdfResult(result: PdfContextResult): PdfContextResult {
+    if (!runtime.redactText) return result
+    return {
+      ...result,
+      text: redact(result.text),
+      pages: result.pages.map((item) => ({ ...item, text: redact(item.text) })),
+      ...(result.message ? { message: redact(result.message) } : {}),
+    }
+  }
 
   let metaPromise: Promise<StudyDocument | undefined> | undefined
   function loadDocumentMeta() {
@@ -111,14 +139,16 @@ export function createAgentTools(runtime: AgentToolRuntime) {
         }
         return textResult(result.message!, result)
       }
-      const result = await readPdfContext({
-        storage,
-        authorizedDocumentId: documentId,
-        page: params.page ?? fallbackPage,
-        radius: params.radius ?? 1,
-        signal: toolSignal ?? signal,
-        ...(runtime.pdf ?? {}),
-      })
+      const result = sanitizePdfResult(
+        await readPdfContext({
+          storage,
+          authorizedDocumentId: documentId,
+          page: params.page ?? fallbackPage,
+          radius: params.radius ?? 1,
+          signal: toolSignal ?? signal,
+          ...(runtime.pdf ?? {}),
+        }),
+      )
       if (result.pages.length > 0) {
         for (const item of result.pages) {
           if (!item.text) continue
@@ -128,7 +158,7 @@ export function createAgentTools(runtime: AgentToolRuntime) {
             type: 'citation.added',
             turnId: request.turnId,
             citation: {
-              label: `${result.documentTitle} P.${item.page}`,
+              label: redact(`${result.documentTitle} P.${item.page}`),
               anchor: {
                 documentId: result.documentId,
                 page: item.page,
@@ -152,13 +182,13 @@ export function createAgentTools(runtime: AgentToolRuntime) {
     description: '把解释或要点整理为知识卡片草稿（仅生成草稿，不会静默写入数据库，等待用户确认保存）。',
     parameters: createCardSchema,
     async execute(_toolCallId, params) {
-      const title = params.title.trim().slice(0, 120)
-      const body = params.body.trim()
+      const title = redact(params.title.trim().slice(0, 120))
+      const body = redact(params.body.trim())
       if (!title) throw new Error('卡片标题不能为空')
       if (!body) throw new Error('卡片正文不能为空')
       const tags: string[] = []
       for (const raw of params.tags ?? []) {
-        const tag = raw.trim().slice(0, 40)
+        const tag = redact(raw.trim().slice(0, 40))
         if (tag && !tags.includes(tag)) tags.push(tag)
         if (tags.length >= 8) break
       }
@@ -167,25 +197,30 @@ export function createAgentTools(runtime: AgentToolRuntime) {
         const meta = await loadDocumentMeta()
         const pageCount = Math.max(1, Math.trunc(meta?.pageCount ?? 1) || 1)
         const page = Math.min(Math.max(1, Math.trunc(params.page ?? fallbackPage) || 1), pageCount)
-        const quote =
-          params.sourceQuote?.trim() || selection?.exactQuote?.trim() || title
-        const base: CardSourceRef = {
+        const providedQuote = params.sourceQuote?.trim()
+        const quote = redact(providedQuote || selection?.exactQuote?.trim() || title)
+        const inheritSelection = Boolean(
+          selection &&
+            page === selection.page &&
+            selection.exactQuote.trim() ===
+              (providedQuote || selection.exactQuote.trim()),
+        )
+        source = {
           documentId,
-          documentTitle: meta?.title?.trim() || '当前文档',
+          documentTitle: redact(meta?.title?.trim() || '当前文档'),
           page,
           exactQuote: quote,
           quote,
-          ...(selection
+          ...(inheritSelection && selection
             ? {
-                prefix: selection.prefix,
-                suffix: selection.suffix,
+                prefix: selection.prefix === undefined ? undefined : redact(selection.prefix),
+                suffix: selection.suffix === undefined ? undefined : redact(selection.suffix),
                 startOffset: selection.startOffset,
                 endOffset: selection.endOffset,
                 rects: selection.rects,
               }
             : {}),
         }
-        source = base
       }
       const draft = {
         title,
@@ -207,7 +242,7 @@ export function createAgentTools(runtime: AgentToolRuntime) {
     description: '按关键词检索本地知识卡片库，返回最相关的少量卡片摘要（默认 5 条，最多 8 条）。',
     parameters: searchCardsSchema,
     async execute(_toolCallId, params) {
-      const query = params.query.trim()
+      const query = redact(params.query.trim())
       if (!query) return textResult('请输入检索关键词。', { results: [] })
       const limit = Math.min(
         MAX_SEARCH_LIMIT,
@@ -221,15 +256,17 @@ export function createAgentTools(runtime: AgentToolRuntime) {
       }
       const results = matches.slice(0, limit).map(({ card, snippet }) => ({
         cardId: card.id,
-        title: card.title,
-        body: truncateChars(card.body, MAX_CARD_EXCERPT),
-        tags: card.tags,
-        ...(snippet !== undefined ? { snippet: truncateChars(snippet, MAX_CARD_EXCERPT) } : {}),
+        title: redact(card.title),
+        body: truncateChars(redact(card.body), MAX_CARD_EXCERPT),
+        tags: card.tags.map(redact),
+        ...(snippet !== undefined
+          ? { snippet: truncateChars(redact(snippet), MAX_CARD_EXCERPT) }
+          : {}),
         ...(card.source
           ? {
               source: {
                 documentId: card.source.documentId,
-                documentTitle: card.source.documentTitle,
+                documentTitle: redact(card.source.documentTitle),
                 page: card.source.page,
               },
             }
@@ -250,6 +287,12 @@ export function createAgentTools(runtime: AgentToolRuntime) {
       })
       return textResult(lines.join('\n'), { results })
     },
+  }
+
+  if (runtime.redactText) {
+    readDocumentContext.prepareArguments = (args) => sanitizeArgsValue(args) as never
+    createKnowledgeCard.prepareArguments = (args) => sanitizeArgsValue(args) as never
+    searchCardsTool.prepareArguments = (args) => sanitizeArgsValue(args) as never
   }
 
   return {

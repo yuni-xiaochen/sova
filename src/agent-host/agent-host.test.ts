@@ -6,7 +6,7 @@ import type {
   AgentTurnRequest,
   ModelProviderPresetId,
 } from '../shared/index.ts'
-import type { AppSettings } from '../shared/ipc.ts'
+import type { AgentHostProviderAccess, AgentHostSettings } from './index.ts'
 import { AgentHost } from './index.ts'
 import type { PiAgentProvider } from './pi-provider.ts'
 import type { AgentToolStorage } from './tools.ts'
@@ -23,27 +23,29 @@ const emptyStorage: AgentToolStorage = {
   },
 }
 
-function settingsFor(
+function accessFor(
   activeProvider: ModelProviderPresetId,
-  overrides: Partial<AppSettings['providers']['deepseek']> = {},
-): AppSettings {
-  const preset = (id: ModelProviderPresetId, label: string) => ({
-    id,
-    label,
-    baseUrl: '',
-    model: '',
-    hasApiKey: false,
-  })
+  overrides: Partial<AgentHostProviderAccess['config']> = {},
+  apiKey?: string,
+): AgentHostProviderAccess {
+  const label =
+    activeProvider === 'fake-agent'
+      ? '本地演示'
+      : activeProvider === 'deepseek'
+        ? 'DeepSeek'
+        : 'OpenAI 兼容'
   return {
-    theme: 'system',
     activeProvider,
-    providers: {
-      'openai-compatible': { ...preset('openai-compatible', 'OpenAI 兼容'), ...overrides },
-      deepseek: { ...preset('deepseek', 'DeepSeek'), ...overrides },
-      'fake-agent': preset('fake-agent', '本地演示'),
-    },
-    updatedAt: '2026-01-01T00:00:00.000Z',
+    config: { id: activeProvider, label, baseUrl: '', model: '', hasApiKey: false, ...overrides },
+    ...(apiKey !== undefined ? { apiKey } : {}),
   }
+}
+
+function settingsPort(access: AgentHostProviderAccess | (() => Promise<AgentHostProviderAccess>)) {
+  const getActiveProviderAccess = vi.fn(
+    typeof access === 'function' ? access : async () => access,
+  )
+  return { settings: { getActiveProviderAccess } satisfies AgentHostSettings, getActiveProviderAccess }
 }
 
 function request(overrides: Partial<AgentTurnRequest> = {}): AgentTurnRequest {
@@ -79,8 +81,18 @@ function stubProvider(events: AgentStreamEvent[] | (() => AsyncIterable<AgentStr
   return { provider, calls }
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 describe('AgentHost routing', () => {
-  it('routes fake-agent turns to FakeAgent without touching the Pi provider', async () => {
+  it('routes fake-agent turns to FakeAgent with one atomic access read and no API key use', async () => {
     const fake = stubProvider([
       { type: 'turn.started', turnId: 'turn-1', role: 'tutor', startedAt: 't' },
       { type: 'delta.text', turnId: 'turn-1', text: 'fake' },
@@ -93,10 +105,10 @@ describe('AgentHost routing', () => {
       clearSession: vi.fn(),
       dispose: vi.fn(),
     } as unknown as PiAgentProvider
-    const getProviderApiKey = vi.fn(async () => 'sk-never')
+    const port = settingsPort(accessFor('fake-agent'))
     const host = new AgentHost({
       storage: emptyStorage,
-      settings: { get: async () => settingsFor('fake-agent'), getProviderApiKey },
+      settings: port.settings,
       fake: fake.provider,
       pi,
     })
@@ -104,20 +116,30 @@ describe('AgentHost routing', () => {
     expect(events.map((event) => event.type)).toEqual(['turn.started', 'delta.text', 'turn.completed'])
     expect(fake.calls).toHaveLength(1)
     expect(piStream).not.toHaveBeenCalled()
-    expect(getProviderApiKey).not.toHaveBeenCalled()
+    expect(port.getActiveProviderAccess).toHaveBeenCalledTimes(1)
   })
 
-  it('routes deepseek and openai-compatible turns to Pi with the active provider config', async () => {
+  it('routes deepseek and openai-compatible turns to Pi with atomic config and key', async () => {
     for (const providerId of ['deepseek', 'openai-compatible'] as const) {
       const pi = stubProvider([
         { type: 'turn.started', turnId: 'turn-1', role: 'tutor', startedAt: 't' },
         { type: 'turn.completed', turnId: 'turn-1', completedAt: 't' },
       ])
       const fake = stubProvider([])
-      const settings = settingsFor(providerId, { baseUrl: 'https://example.test/v1', model: 'm1' })
+      const port = settingsPort(
+        accessFor(
+          providerId,
+          {
+            baseUrl: 'https://example.test/v1',
+            model: 'm1',
+            hasApiKey: true,
+          },
+          'sk-atomic-key',
+        ),
+      )
       const host = new AgentHost({
         storage: emptyStorage,
-        settings: { get: async () => settings, getProviderApiKey: async () => undefined },
+        settings: port.settings,
         fake: fake.provider,
         pi: pi.provider as unknown as PiAgentProvider,
       })
@@ -131,19 +153,19 @@ describe('AgentHost routing', () => {
       expect(pi.calls[0]!.options).toEqual({
         providerId,
         config: expect.objectContaining({ baseUrl: 'https://example.test/v1', model: 'm1' }),
+        apiKey: 'sk-atomic-key',
       })
+      expect(port.getActiveProviderAccess).toHaveBeenCalledTimes(1)
     }
   })
 
   it('emits a single terminal error when settings cannot be read', async () => {
+    const port = settingsPort(async () => {
+      throw new Error('disk down')
+    })
     const host = new AgentHost({
       storage: emptyStorage,
-      settings: {
-        get: async () => {
-          throw new Error('disk down')
-        },
-        getProviderApiKey: async () => undefined,
-      },
+      settings: port.settings,
       fake: stubProvider([]).provider,
     })
     const events = await collect(host.streamTurn(request()))
@@ -166,7 +188,7 @@ describe('AgentHost routing', () => {
     })
     const host = new AgentHost({
       storage: emptyStorage,
-      settings: { get: async () => settingsFor('fake-agent'), getProviderApiKey: async () => undefined },
+      settings: settingsPort(accessFor('fake-agent')).settings,
       fake: throwing.provider,
     })
     const failed = await collect(host.streamTurn(request()))
@@ -183,16 +205,70 @@ describe('AgentHost routing', () => {
     ])
     const noisyHost = new AgentHost({
       storage: emptyStorage,
-      settings: { get: async () => settingsFor('fake-agent'), getProviderApiKey: async () => undefined },
+      settings: settingsPort(accessFor('fake-agent')).settings,
       fake: noisy.provider,
     })
     const quiet = await collect(noisyHost.streamTurn(request()))
     expect(quiet.map((event) => event.type)).toEqual(['turn.started', 'turn.completed'])
   })
 
-  it('delegates session cleanup and dispose to providers', () => {
-    const fakeDispose = vi.fn()
-    const fake = Object.assign(stubProvider([]).provider, { dispose: fakeDispose })
+  it('closes its entry on dispose, aborts active turns and is idempotent', async () => {
+    const pi = stubProvider(async function* (): AsyncIterable<AgentStreamEvent> {
+      yield { type: 'turn.started', turnId: 'turn-1', role: 'tutor', startedAt: 't' }
+      return
+    })
+    const dispose = vi.fn()
+    const fake = Object.assign(stubProvider([]).provider, { dispose })
+    const piDouble = {
+      ...pi.provider,
+      clearDocumentSessions: vi.fn(),
+      clearSession: vi.fn(),
+      dispose: vi.fn(),
+    }
+    const host = new AgentHost({
+      storage: emptyStorage,
+      settings: settingsPort(accessFor('fake-agent')).settings,
+      fake,
+      pi: piDouble as unknown as PiAgentProvider,
+    })
+    host.clearDocumentSessions(['doc-1', 'doc-2'])
+    host.clearSession('session-x')
+    expect(piDouble.clearDocumentSessions).toHaveBeenCalledWith(['doc-1', 'doc-2'])
+    expect(piDouble.clearSession).toHaveBeenCalledWith('session-x')
+    host.dispose()
+    host.dispose()
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(piDouble.dispose).toHaveBeenCalledOnce()
+
+    const afterDispose = await collect(host.streamTurn(request()))
+    expect(afterDispose.map((event) => event.type)).toEqual(['turn.started', 'turn.error'])
+    expect(afterDispose[1]).toMatchObject({ code: 'CANCELLED' })
+  })
+
+  it('aborts an in-flight turn and rejects when disposed while an atomic access read is pending', async () => {
+    const gate = deferred<AgentHostProviderAccess>()
+    const port = settingsPort(() => gate.promise)
+    const fake = stubProvider([
+      { type: 'turn.started', turnId: 'turn-1', role: 'tutor', startedAt: 't' },
+      { type: 'turn.completed', turnId: 'turn-1', completedAt: 't' },
+    ])
+    const host = new AgentHost({
+      storage: emptyStorage,
+      settings: port.settings,
+      fake: fake.provider,
+    })
+    const starting = collect(host.streamTurn(request()))
+    await Promise.resolve()
+    host.dispose()
+    gate.resolve(accessFor('fake-agent'))
+    const events = await starting
+    expect(events.map((event) => event.type)).toEqual(['turn.started', 'turn.error'])
+    expect(events[1]).toMatchObject({ code: 'CANCELLED' })
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  it('aborts an active FakeAgent turn on dispose without leaking timers', async () => {
+    const fake = new FakeAgentProvider(10_000)
     const pi = {
       streamTurn: vi.fn(),
       clearDocumentSessions: vi.fn(),
@@ -201,17 +277,21 @@ describe('AgentHost routing', () => {
     } as unknown as PiAgentProvider
     const host = new AgentHost({
       storage: emptyStorage,
-      settings: { get: async () => settingsFor('fake-agent'), getProviderApiKey: async () => undefined },
+      settings: settingsPort(accessFor('fake-agent')).settings,
       fake,
       pi,
     })
-    host.clearDocumentSessions(['doc-1', 'doc-2'])
-    host.clearSession('session-x')
-    expect(pi.clearDocumentSessions).toHaveBeenCalledWith(['doc-1', 'doc-2'])
-    expect(pi.clearSession).toHaveBeenCalledWith('session-x')
+    const iterator = host.streamTurn(request())[Symbol.asyncIterator]()
+    const first = await iterator.next()
+    expect(first.value).toMatchObject({ type: 'turn.started' })
+    const second = await iterator.next()
+    expect(second.value).toMatchObject({ type: 'delta.thinking' })
+    const pending = iterator.next()
     host.dispose()
-    expect(pi.dispose).toHaveBeenCalledOnce()
-    expect(fakeDispose).toHaveBeenCalledOnce()
+    const terminal = await pending
+    expect(terminal.value).toMatchObject({ type: 'turn.error', code: 'CANCELLED' })
+    const done = await iterator.next()
+    expect(done.done).toBe(true)
   })
 })
 
@@ -241,13 +321,18 @@ describe('FakeAgentProvider scripted stream', () => {
       expect(types.at(-1)).toBe('turn.completed')
       expect(types.filter((type) => type === 'turn.completed')).toHaveLength(1)
       const text = events
-        .filter((event): event is Extract<AgentStreamEvent, { type: 'delta.text' }> => event.type === 'delta.text')
+        .filter(
+          (event): event is Extract<AgentStreamEvent, { type: 'delta.text' }> =>
+            event.type === 'delta.text',
+        )
         .map((event) => event.text)
         .join('')
       expect(text).toContain('$')
       expect(text).toContain('$$')
       expect(text).toContain('\\theta')
-      expect(text).toContain(role === 'tutor' ? '伴读助教' : role === 'researcher' ? '科研助手' : '知识整理员')
+      expect(text).toContain(
+        role === 'tutor' ? '伴读助教' : role === 'researcher' ? '科研助手' : '知识整理员',
+      )
       const citations = events.filter((event) => event.type === 'citation.added')
       expect(citations).toHaveLength(1)
       expect(citations[0]).toMatchObject({
@@ -271,7 +356,7 @@ describe('FakeAgentProvider scripted stream', () => {
     }
   })
 
-  it('attaches a source whenever the turn carries documentId and cancels cleanly via AbortSignal', async () => {
+  it('attaches a source whenever the turn carries documentId and omits fictitious demo citations', async () => {
     const provider = new FakeAgentProvider(0)
     const events = await collect(
       provider.streamTurn({
@@ -288,10 +373,29 @@ describe('FakeAgentProvider scripted stream', () => {
       draft: { source: { documentId: 'doc-2', page: 4, documentTitle: '当前文档' } },
     })
 
-    const slow = new FakeAgentProvider(60)
+    const unbound = await collect(
+      provider.streamTurn({
+        sessionId: 'global-session',
+        turnId: 'turn-unbound',
+        role: 'tutor',
+        prompt: '没有文档时回答',
+      }),
+    )
+    expect(unbound.some((event) => event.type === 'citation.added')).toBe(false)
+    const unboundCards = unbound.filter((event) => event.type === 'card.suggested')
+    expect(unboundCards).toHaveLength(1)
+    expect(unboundCards[0]).toMatchObject({ draft: { title: expect.any(String) } })
+    expect(
+      (unboundCards[0] as Extract<AgentStreamEvent, { type: 'card.suggested' }>).draft.source,
+    ).toBeUndefined()
+    expect(unbound.at(-1)?.type).toBe('turn.completed')
+  })
+
+  it('cancels cleanly via AbortSignal or dispose', async () => {
+    const provider = new FakeAgentProvider(60)
     const controller = new AbortController()
     const cancelled: AgentStreamEvent[] = []
-    for await (const event of slow.streamTurn(
+    for await (const event of provider.streamTurn(
       { sessionId: 's', turnId: 'slow', role: 'tutor', prompt: '解释' },
       controller.signal,
     )) {
@@ -304,5 +408,26 @@ describe('FakeAgentProvider scripted stream', () => {
     )
     expect(terminal).toHaveLength(1)
     expect(terminal[0]).toMatchObject({ type: 'turn.error', code: 'CANCELLED' })
+
+    const disposedProvider = new FakeAgentProvider(10_000)
+    const iterator = disposedProvider
+      .streamTurn({ sessionId: 's', turnId: 'dispose', role: 'tutor', prompt: '解释' })
+      [Symbol.asyncIterator]()
+    expect((await iterator.next()).value).toMatchObject({ type: 'turn.started' })
+    expect((await iterator.next()).value).toMatchObject({ type: 'delta.thinking' })
+    const pending = iterator.next()
+    disposedProvider.dispose()
+    expect((await pending).value).toMatchObject({ type: 'turn.error', code: 'CANCELLED' })
+    expect((await iterator.next()).done).toBe(true)
+    const afterDispose = await collect(
+      disposedProvider.streamTurn({
+        sessionId: 's',
+        turnId: 'after',
+        role: 'tutor',
+        prompt: '解释',
+      }),
+    )
+    expect(afterDispose.map((event) => event.type)).toEqual(['turn.started', 'turn.error'])
+    expect(afterDispose[1]).toMatchObject({ code: 'CANCELLED' })
   })
 })

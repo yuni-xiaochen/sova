@@ -442,7 +442,19 @@ it('rejects invalid arguments on every channel without mutating collections or s
       'agent.startTurn',
       { sessionId: 's', turnId: 't', role: 'tutor', prompt: 'test', currentPage: 1.5 },
     ],
+    [
+      'agent.startTurn',
+      {
+        sessionId: 's',
+        turnId: 't',
+        role: 'tutor',
+        prompt: 'test',
+        documentId: 'doc-b',
+        selection: { documentId: 'doc-a', page: 1, exactQuote: 'quote' },
+      },
+    ],
     ['agent.cancelTurn', {}],
+    ['agent.cancelTurn', { sessionId: 's', turnId: 't', clearSession: 'yes' }],
     ['settings.get', null],
     ['settings.get', undefined, 'extra'],
     ['settings.update', { theme: 'unknown' }],
@@ -605,4 +617,81 @@ it('cancels active turns for every document deleted by a cascading space delete'
   vi.runAllTimers()
   expect(send.mock.calls.length).toBe(emitted)
   expect((await invoke('documents.list', {})).data).toEqual([])
+})
+
+it('reads active provider route and decrypted key atomically within the settings queue', async () => {
+  const { settings } = await host()
+  await settings.update({
+    activeProvider: 'deepseek',
+    providers: {
+      deepseek: { apiKey: 'sk-old-key', baseUrl: 'http://old.example/v1', model: 'old-model' },
+    },
+  })
+  const accessBeforeUpdate = settings.getActiveProviderAccess()
+  const update = settings.update({
+    activeProvider: 'openai-compatible',
+    providers: {
+      deepseek: { apiKey: 'sk-new-key', baseUrl: 'http://new.example/v1', model: 'new-model' },
+      'openai-compatible': {
+        apiKey: 'sk-openai-key',
+        baseUrl: 'http://openai.example/v1',
+        model: 'openai-model',
+      },
+    },
+  })
+  const [before] = await Promise.all([accessBeforeUpdate, update])
+  expect(before).toMatchObject({
+    activeProvider: 'deepseek',
+    config: { baseUrl: 'http://old.example/v1', model: 'old-model', hasApiKey: true },
+    apiKey: 'sk-old-key',
+  })
+  const accessAfterUpdate = await settings.getActiveProviderAccess()
+  expect(accessAfterUpdate).toMatchObject({
+    activeProvider: 'openai-compatible',
+    config: { baseUrl: 'http://openai.example/v1', model: 'openai-model', hasApiKey: true },
+    apiKey: 'sk-openai-key',
+  })
+  const nextUpdate = settings.update({ activeProvider: 'fake-agent' })
+  const accessAfterNextUpdate = settings.getActiveProviderAccess()
+  await nextUpdate
+  const fakeAccess = await accessAfterNextUpdate
+  expect(fakeAccess.activeProvider).toBe('fake-agent')
+  expect(fakeAccess.apiKey).toBeUndefined()
+  expect('apiKey' in fakeAccess).toBe(false)
+})
+
+it('rejects mismatched documentId/selection.documentId and accepts matching pairs', async () => {
+  const { invoke, send, dir } = await host()
+  const space = (await invoke('spaces.create', { name: '校验', category: 'course' })).data
+  const pdfPath = join(dir, 'pair.pdf')
+  await writeFile(pdfPath, makePdf(2))
+  const doc = (await invoke('documents.importPdf', { spaceId: space.id, filePath: pdfPath })).data
+    .document
+  const selection = { documentId: doc.id, page: 1, exactQuote: '原文' }
+  expect(
+    await invoke('agent.startTurn', {
+      sessionId: doc.id,
+      turnId: 'bad-pair',
+      role: 'tutor',
+      prompt: '解释',
+      documentId: 'other-doc',
+      selection,
+    }),
+  ).toEqual({
+    ok: false,
+    error: { code: 'INVALID_INPUT', message: 'Invalid request' },
+  })
+  expect(send).not.toHaveBeenCalled()
+  vi.useFakeTimers()
+  expect(
+    await invoke('agent.startTurn', {
+      sessionId: doc.id,
+      turnId: 'good-pair',
+      role: 'tutor',
+      prompt: '解释',
+      documentId: doc.id,
+      selection,
+    }),
+  ).toMatchObject({ ok: true, data: { sessionId: doc.id, turnId: 'good-pair' } })
+  vi.runAllTimers()
 })

@@ -1,11 +1,12 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { KeyRound, RefreshCw, X } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AppSettings,
   ModelProviderConfigPatch,
   ModelProviderPresetId,
 } from '../../../../shared/index.ts'
+import { validateProviderBaseUrl } from '../../../../shared/provider.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
 import { PROVIDER_FALLBACKS, useAgentStore } from './store.ts'
@@ -48,6 +49,11 @@ interface ProviderDraft {
 }
 
 type ProviderDrafts = Record<ModelProviderPresetId, ProviderDraft>
+type ApiKeyInputs = Record<ModelProviderPresetId, string>
+
+function emptyApiKeys(): ApiKeyInputs {
+  return { 'fake-agent': '', deepseek: '', 'openai-compatible': '' }
+}
 
 function draftsFromSettings(settings: AppSettings): ProviderDrafts {
   const build = (id: ModelProviderPresetId): ProviderDraft => {
@@ -67,76 +73,100 @@ function draftsFromSettings(settings: AppSettings): ProviderDrafts {
   }
 }
 
-function validHttpUrl(value: string) {
-  try {
-    const url = new URL(value)
-    return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.hostname)
-  } catch {
-    return false
-  }
-}
-
 export function ModelSettingsDialog() {
   const open = useShell((state) => state.settingsOpen)
   const setSettingsOpen = useShell((state) => state.setSettingsOpen)
   const [drafts, setDrafts] = useState<ProviderDrafts | undefined>()
   const [selected, setSelected] = useState<ModelProviderPresetId>('fake-agent')
-  const [apiKeyInput, setApiKeyInput] = useState('')
+  const [apiKeys, setApiKeys] = useState<ApiKeyInputs>(emptyApiKeys)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const [saving, setSaving] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [error, setError] = useState<string>()
+  const requestIdRef = useRef(0)
+
+  const resetDialogState = useCallback(() => {
+    setDrafts(undefined)
+    setSelected('fake-agent')
+    setApiKeys(emptyApiKeys())
+    setLoading(false)
+    setLoadError(false)
+    setSaving(false)
+    setClearing(false)
+    setError(undefined)
+  }, [])
 
   const loadSettings = useCallback(async () => {
+    const requestId = ++requestIdRef.current
     setLoading(true)
     setLoadError(false)
+    setError(undefined)
     try {
       const response = await window.sova.invoke('settings.get')
+      if (requestIdRef.current !== requestId) return
       if (!response.ok || !response.data?.providers || !response.data.activeProvider) {
         throw new Error()
       }
       setDrafts(draftsFromSettings(response.data))
       setSelected(response.data.activeProvider)
     } catch {
-      setLoadError(true)
+      if (requestIdRef.current === requestId) setLoadError(true)
     } finally {
-      setLoading(false)
+      if (requestIdRef.current === requestId) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    if (!open) return
-    setApiKeyInput('')
-    setError(undefined)
+    if (!open) {
+      requestIdRef.current++
+      resetDialogState()
+      return
+    }
+    requestIdRef.current++
+    resetDialogState()
     void loadSettings()
-  }, [open, loadSettings])
+  }, [open, loadSettings, resetDialogState])
+
+  const busy = loading || saving || clearing || !drafts
 
   function chooseProvider(id: ModelProviderPresetId) {
+    if (busy) return
     setSelected(id)
-    setApiKeyInput('')
     setError(undefined)
   }
 
   function updateDraft(field: 'baseUrl' | 'model', value: string) {
+    if (busy) return
     setDrafts((current) =>
       current ? { ...current, [selected]: { ...current[selected], [field]: value } } : current,
     )
   }
 
+  function updateApiKey(value: string) {
+    if (busy) return
+    setApiKeys((current) => ({ ...current, [selected]: value }))
+  }
+
   async function save() {
-    if (!drafts || saving) return
+    if (busy || !drafts || saving) return
     const draft = drafts[selected]
-    const baseUrl = draft.baseUrl.trim()
+    let baseUrl = draft.baseUrl.trim()
     const model = draft.model.trim()
-    if (selected !== 'fake-agent' && baseUrl && !validHttpUrl(baseUrl)) {
-      setError('请输入有效的 http(s) Base URL')
-      return
+    if (selected !== 'fake-agent' && baseUrl) {
+      const validation = validateProviderBaseUrl(baseUrl)
+      if (!validation.ok) {
+        setError(validation.message)
+        return
+      }
+      baseUrl = validation.value
     }
+    const key = selected === 'fake-agent' ? '' : (apiKeys[selected] ?? '').trim()
     const patch: ModelProviderConfigPatch = {
       ...(selected === 'fake-agent' ? {} : { baseUrl, model }),
-      ...(selected !== 'fake-agent' && apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
+      ...(key ? { apiKey: key } : {}),
     }
+    const requestId = requestIdRef.current
     setSaving(true)
     setError(undefined)
     try {
@@ -144,46 +174,63 @@ export function ModelSettingsDialog() {
         activeProvider: selected,
         providers: { [selected]: patch },
       })
+      if (requestIdRef.current !== requestId) return
       if (!response.ok) throw new Error(response.error?.message || '保存设置失败')
       if (response.data?.providers) {
         setDrafts(draftsFromSettings(response.data))
         setSelected(response.data.activeProvider ?? selected)
       }
-      setApiKeyInput('')
+      setApiKeys(emptyApiKeys())
       await useAgentStore.getState().loadProvider()
-      setSettingsOpen(false)
+      if (requestIdRef.current === requestId) setSettingsOpen(false)
     } catch (caught) {
-      setError(caught instanceof Error && caught.message ? caught.message : '保存设置失败')
+      if (requestIdRef.current === requestId) {
+        setError(caught instanceof Error && caught.message ? caught.message : '保存设置失败')
+      }
     } finally {
-      setSaving(false)
+      if (requestIdRef.current === requestId) setSaving(false)
     }
   }
 
   async function clearKey() {
-    if (!drafts || clearing || selected === 'fake-agent') return
+    if (busy || !drafts || clearing || selected === 'fake-agent') return
+    const providerId = selected
+    const requestId = requestIdRef.current
     setClearing(true)
     setError(undefined)
     try {
       const response = await window.sova.invoke('settings.update', {
-        providers: { [selected]: { apiKey: null } },
+        providers: { [providerId]: { apiKey: null } },
       })
+      if (requestIdRef.current !== requestId) return
       if (!response.ok) throw new Error(response.error?.message || '清除密钥失败')
       if (response.data?.providers) setDrafts(draftsFromSettings(response.data))
-      setApiKeyInput('')
+      setApiKeys((current) => ({ ...current, [providerId]: '' }))
       await useAgentStore.getState().loadProvider()
     } catch (caught) {
-      setError(caught instanceof Error && caught.message ? caught.message : '清除密钥失败')
+      if (requestIdRef.current === requestId) {
+        setError(caught instanceof Error && caught.message ? caught.message : '清除密钥失败')
+      }
     } finally {
-      setClearing(false)
+      if (requestIdRef.current === requestId) setClearing(false)
     }
   }
 
   const draft = drafts?.[selected]
   const placeholders = PLACEHOLDERS[selected]
   const selectedMeta = PRESETS.find((preset) => preset.id === selected) ?? PRESETS[0]
+  const formDisabled = busy
+
+  function handleOpenChange(next: boolean) {
+    if (!next) {
+      requestIdRef.current++
+      resetDialogState()
+    }
+    setSettingsOpen(next)
+  }
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => setSettingsOpen(next)}>
+    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="agent-dialog-backdrop" />
         <Dialog.Popup className="agent-dialog">
@@ -219,6 +266,7 @@ export function ModelSettingsDialog() {
                     role="radio"
                     aria-checked={selected === preset.id}
                     className="agent-preset"
+                    disabled={formDisabled}
                     onClick={() => chooseProvider(preset.id)}
                   >
                     <strong>{preset.name}</strong>
@@ -246,6 +294,7 @@ export function ModelSettingsDialog() {
                       autoComplete="off"
                       placeholder={placeholders.baseUrl}
                       value={draft?.baseUrl ?? ''}
+                      disabled={formDisabled}
                       onChange={(event) => updateDraft('baseUrl', event.target.value)}
                     />
                   </label>
@@ -259,6 +308,7 @@ export function ModelSettingsDialog() {
                       autoComplete="off"
                       placeholder={placeholders.model}
                       value={draft?.model ?? ''}
+                      disabled={formDisabled}
                       onChange={(event) => updateDraft('model', event.target.value)}
                     />
                   </label>
@@ -282,15 +332,16 @@ export function ModelSettingsDialog() {
                             ? '已配置（留空则保留现有密钥）'
                             : '输入新的 API Key'
                         }
-                        value={apiKeyInput}
-                        onChange={(event) => setApiKeyInput(event.target.value)}
+                        value={apiKeys[selected] ?? ''}
+                        disabled={formDisabled}
+                        onChange={(event) => updateApiKey(event.target.value)}
                       />
                       <Button
                         type="button"
                         className="danger"
                         aria-label="清除密钥 (null)"
                         title="清除密钥 (null)"
-                        disabled={!draft?.hasApiKey || clearing}
+                        disabled={formDisabled || !draft?.hasApiKey}
                         onClick={() => void clearKey()}
                       >
                         {clearing ? '清除中…' : '清除密钥'}
@@ -309,7 +360,7 @@ export function ModelSettingsDialog() {
                 <Button
                   type="button"
                   className="primary"
-                  disabled={!drafts || saving}
+                  disabled={formDisabled}
                   onClick={() => void save()}
                 >
                   {saving ? '保存中…' : '保存设置'}

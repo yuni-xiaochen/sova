@@ -1,5 +1,5 @@
-import { AlertCircle, Brain, Check, ChevronDown, Loader2, Trash2 } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { AlertCircle, Brain, Check, ChevronDown, Loader2, Trash2, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useRef } from 'react'
 import type {
   AgentRoleId,
   CitationJumpTarget,
@@ -11,13 +11,9 @@ import { Owl } from '../../components/ui/Owl.tsx'
 import { selectedDocument, useShell } from '../shell/store.ts'
 import { AgentComposer } from './AgentComposer.tsx'
 import { CardDraftCard } from './CardDraftCard.tsx'
-import { MarkdownContent } from './MarkdownContent.tsx'
-import {
-  type AgentMessage,
-  type AgentToolItem,
-  EMPTY_SESSION,
-  useAgentStore,
-} from './store.ts'
+import { LazyMarkdownContent } from './LazyMarkdownContent.tsx'
+import { type AgentMessage, type AgentToolItem, EMPTY_SESSION, useAgentStore } from './store.ts'
+import { useVirtualRows } from './useVirtualRows.ts'
 
 const ROLES: { id: AgentRoleId; name: string; hint: string }[] = [
   { id: 'tutor', name: '伴读助教', hint: '概念拆解与公式推导' },
@@ -39,6 +35,19 @@ const TOOL_LABELS: Record<string, string> = {
   read_document_context: '读取原文上下文',
   create_knowledge_card: '整理知识卡片草稿',
   search_cards: '检索知识卡片',
+}
+
+const ROW_GAP = 14
+
+// Deferred unmount cleanup shared across mounts so React StrictMode's replay
+// (cleanup immediately followed by mount) never cancels pending selection turns.
+let panelMountCount = 0
+let unmountCancelTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearPendingUnmountCancel() {
+  if (unmountCancelTimer === undefined) return
+  clearTimeout(unmountCancelTimer)
+  unmountCancelTimer = undefined
 }
 
 function roleName(role: AgentRoleId) {
@@ -75,6 +84,8 @@ function ToolPill({ tool }: { tool: AgentToolItem }) {
         <Loader2 className="spin" />
       ) : tool.state === 'done' ? (
         <Check />
+      ) : tool.state === 'cancelled' ? (
+        <X />
       ) : (
         <AlertCircle />
       )}
@@ -84,7 +95,7 @@ function ToolPill({ tool }: { tool: AgentToolItem }) {
   )
 }
 
-function MessageView({
+const MessageView = memo(function MessageView({
   message,
   onSaveCard,
 }: {
@@ -140,7 +151,7 @@ function MessageView({
       )}
       {message.text && (
         <div className="agent-answer">
-          <MarkdownContent text={message.text} streaming={streaming} />
+          <LazyMarkdownContent text={message.text} streaming={streaming} />
         </div>
       )}
       {streaming && !message.text && !message.thinking && (
@@ -171,18 +182,63 @@ function MessageView({
       {message.cancelled && <p className="agent-cancelled text-caption text-muted">已停止生成</p>}
     </article>
   )
-}
+})
+
+const MessageRow = memo(function MessageRow({
+  message,
+  onSaveCard,
+  onMeasure,
+}: {
+  message: AgentMessage
+  onSaveCard: (messageId: string, cardId: string) => void
+  onMeasure: (id: string, height: number) => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const report = () => {
+      const rect = element.getBoundingClientRect()
+      if (rect.height > 0) onMeasure(message.id, rect.height)
+    }
+    report()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height + ROW_GAP
+      onMeasure(message.id, height)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [message.id, onMeasure])
+  return (
+    <div
+      ref={ref}
+      className="agent-row"
+      data-role={message.role}
+      data-row-id={message.id}
+      style={{ paddingBottom: ROW_GAP }}
+    >
+      <MessageView message={message} onSaveCard={onSaveCard} />
+    </div>
+  )
+})
 
 export function AgentChatPanel() {
   const doc = useShell(selectedDocument)
+  const livePage = useShell((state) => state.livePage)
   const documentId = doc?.id
+  const currentPage =
+    documentId && livePage?.documentId === documentId ? livePage.page : doc?.lastReadPage
   const sessionKey = documentId ?? 'global'
   const session = useAgentStore((state) => state.sessions[sessionKey] ?? EMPTY_SESSION)
   const provider = useAgentStore((state) => state.provider)
   const pendingSelection = useShell((state) => state.pendingSelectionAction)
   const setSettingsOpen = useShell((state) => state.setSettingsOpen)
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const virtual = useVirtualRows(session.messages)
 
+  // Subscription cleanup only unsubscribes; StrictMode replays cannot cancel active turns.
   useEffect(() => {
     const off = window.sova.on('agent.streamEvent', (payload) => {
       useAgentStore.getState().handleStreamEvent(payload)
@@ -190,7 +246,21 @@ export function AgentChatPanel() {
     void useAgentStore.getState().loadProvider()
     return () => {
       off()
-      void useAgentStore.getState().cancelAll()
+    }
+  }, [])
+
+  // Deferred unmount cleanup avoids cancelling the pending selection turn during
+  // React StrictMode's mount -> cleanup -> mount replay while still cancelling on unmount.
+  useEffect(() => {
+    panelMountCount++
+    clearPendingUnmountCancel()
+    return () => {
+      panelMountCount = Math.max(0, panelMountCount - 1)
+      if (panelMountCount > 0) return
+      unmountCancelTimer = setTimeout(() => {
+        unmountCancelTimer = undefined
+        if (panelMountCount === 0) void useAgentStore.getState().cancelAll()
+      }, 0)
     }
   }, [])
 
@@ -214,11 +284,19 @@ export function AgentChatPanel() {
   }, [pendingSelection, sessionKey])
 
   useEffect(() => {
-    const container = scrollRef.current
-    if (container) container.scrollTop = container.scrollHeight
-  }, [session.messages, session.running])
+    const container = virtual.containerRef.current
+    if (!container) return
+    container.scrollTop = container.scrollHeight
+  }, [session.messages, session.running, virtual.virtualized, virtual.containerRef])
 
   const messageCount = session.messages.length
+
+  const saveCard = useCallback(
+    (messageId: string, cardId: string) => {
+      void useAgentStore.getState().saveCard(sessionKey, messageId, cardId)
+    },
+    [sessionKey],
+  )
 
   function sendPrompt(prompt: string) {
     void useAgentStore.getState().startTurn({
@@ -226,7 +304,7 @@ export function AgentChatPanel() {
       prompt,
       ...(documentId ? { documentId } : {}),
       ...(doc?.title ? { documentTitle: doc.title } : {}),
-      ...(doc?.lastReadPage ? { currentPage: doc.lastReadPage } : {}),
+      ...(currentPage ? { currentPage } : {}),
     })
   }
 
@@ -273,7 +351,7 @@ export function AgentChatPanel() {
 
       {session.notice && <p role="alert">{session.notice}</p>}
 
-      <div className="agent-messages" ref={scrollRef} aria-live="polite">
+      <div className="agent-messages" ref={virtual.containerRef} aria-live="polite">
         {messageCount === 0 && !session.running ? (
           <div className="agent-empty">
             <Owl />
@@ -294,15 +372,30 @@ export function AgentChatPanel() {
             </div>
           </div>
         ) : (
-          session.messages.map((message) => (
-            <MessageView
-              key={message.id}
-              message={message}
-              onSaveCard={(messageId, cardId) =>
-                void useAgentStore.getState().saveCard(sessionKey, messageId, cardId)
-              }
-            />
-          ))
+          <div className="agent-list">
+            {virtual.virtualized && virtual.topSpacer > 0 && (
+              <div
+                className="agent-virtual-spacer"
+                aria-hidden="true"
+                style={{ height: virtual.topSpacer }}
+              />
+            )}
+            {virtual.windowItems.map(({ item }) => (
+              <MessageRow
+                key={item.id}
+                message={item}
+                onSaveCard={saveCard}
+                onMeasure={virtual.measureRow}
+              />
+            ))}
+            {virtual.virtualized && virtual.bottomSpacer > 0 && (
+              <div
+                className="agent-virtual-spacer"
+                aria-hidden="true"
+                style={{ height: virtual.bottomSpacer }}
+              />
+            )}
+          </div>
         )}
         {session.running && (
           <div className="agent-running text-caption text-muted" aria-live="polite">

@@ -7,6 +7,7 @@ import {
   sanitizeErrorMessage,
   validateBaseUrl,
 } from './providers.ts'
+import { createStreamSecretRedactor, redactSecretValue } from './redaction.ts'
 
 describe('provider routing and defaults', () => {
   it('routes fake-agent, deepseek and openai-compatible presets with safe defaults', () => {
@@ -72,6 +73,7 @@ describe('provider routing and defaults', () => {
   it('validates base URLs and rejects non-http protocols, credentials and malformed values', () => {
     expect(validateBaseUrl(' https://api.deepseek.com/ ')).toBe('https://api.deepseek.com')
     expect(validateBaseUrl('http://127.0.0.1:8080/v1')).toBe('http://127.0.0.1:8080/v1')
+    expect(validateBaseUrl('http://localhost:11434/v1')).toBe('http://localhost:11434/v1')
     for (const bad of [
       '',
       'not a url',
@@ -116,9 +118,70 @@ describe('sanitizeErrorMessage', () => {
     expect(clean).toContain('https://api.deepseek.com/chat/completions')
   })
 
+  it('redacts spaced Windows/POSIX paths, root files and extended sk- tokens', () => {
+    const raw = [
+      'open C:\\Users\\John Doe\\Documents\\my file.pdf failed',
+      'read C:\\Program Files\\sova app\\config without-extension missing',
+      'posix /home/alice/My Documents/note.pdf unreadable',
+      'root /file.pdf missing',
+      'token sk-proj-abc.def/ghi+jkl== rejected',
+      'token sk-ant-api03-abc_def.ghi:jkl rejected',
+      'url https://api.deepseek.com/chat/completions ok',
+    ].join(' | ')
+    const clean = sanitizeErrorMessage(new Error(raw))
+    expect(clean).not.toContain('John Doe')
+    expect(clean).not.toContain('Program Files')
+    expect(clean).not.toContain('My Documents')
+    expect(clean).not.toContain('/file.pdf')
+    expect(clean).not.toContain('sk-proj-abc.def/ghi+jkl==')
+    expect(clean).not.toContain('sk-ant-api03-abc_def.ghi:jkl')
+    expect(clean).toContain('[path]')
+    expect(clean).toContain('[redacted]')
+    expect(clean).toContain('https://api.deepseek.com/chat/completions')
+    expect(clean).toContain('ok')
+  })
+
   it('returns a stable fallback for empty or unknown errors', () => {
     expect(sanitizeErrorMessage(undefined)).toBe('模型服务请求失败，请检查网络与模型配置。')
     expect(sanitizeErrorMessage('   ')).toBe('模型服务请求失败，请检查网络与模型配置。')
     expect(sanitizeErrorMessage({ message: 'boom' })).toBe('boom')
+  })
+})
+
+describe('streaming and deep secret redaction', () => {
+  it('redacts secrets split across arbitrary chunk boundaries and flushes the tail', () => {
+    const secret = 'sk-split-secret-1234567890'
+    const redactor = createStreamSecretRedactor(secret)
+    const chunks = [
+      '前缀 ',
+      secret.slice(0, 5),
+      secret.slice(5, 13),
+      secret.slice(13, 20),
+      secret.slice(20) + ' 中间',
+      ` 再出现 ${secret} 尾巴`,
+    ]
+    let output = ''
+    for (const chunk of chunks) output += redactor.push(chunk)
+    output += redactor.flush()
+    expect(output).toBe('前缀 [redacted] 中间 再出现 [redacted] 尾巴')
+    expect(output).not.toContain(secret)
+    expect(redactor.redacted).toBe(true)
+  })
+
+  it('deep-redacts events and message history structures', () => {
+    const secret = 'sk-deep-secret-abcdef'
+    const value = {
+      content: [
+        { type: 'text', text: `title ${secret}` },
+        { type: 'toolCall', arguments: { title: `body ${secret}`, count: 2 } },
+      ],
+      nested: [`${secret}`, { keep: false }],
+    }
+    const redacted = redactSecretValue(value, secret)
+    expect(JSON.stringify(redacted)).not.toContain(secret)
+    expect(JSON.stringify(redacted)).toContain('[redacted]')
+    expect(redacted).not.toBe(value)
+    expect(value.content[0]!.text).toContain(secret)
+    expect(redactSecretValue(value, undefined)).toBe(value)
   })
 })

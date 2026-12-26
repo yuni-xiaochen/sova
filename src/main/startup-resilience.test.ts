@@ -282,6 +282,41 @@ describe('desktop startup resilience and quit draining', () => {
     expect(boot.app.quit).toHaveBeenCalledTimes(1)
   })
 
+  it('closes the agent IPC entry and aborts validating turns during quit before storage closes', async () => {
+    const boot = await bootMain()
+    await boot.waitReady()
+    let release!: () => void
+    boot.storage.requirePage.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    )
+    const turn = {
+      sessionId: 'doc-1',
+      turnId: 'turn-1',
+      role: 'tutor',
+      prompt: '解释',
+      selection: { documentId: 'doc-1', page: 1, exactQuote: '原文' },
+    }
+    const starting = boot.raw('agent.startTurn', turn)
+    await vi.waitFor(() => expect(boot.storage.requirePage).toHaveBeenCalledOnce())
+    const event = { preventDefault: vi.fn() }
+    boot.app.emit('before-quit', event)
+    await vi.waitFor(() => expect(boot.app.quit).toHaveBeenCalledTimes(1))
+    expect(boot.order).toEqual(['close'])
+    release()
+    expect(await starting).toEqual({
+      ok: true,
+      data: { sessionId: turn.sessionId, turnId: turn.turnId },
+    })
+    expect(boot.windows[0]!.webContents.send).not.toHaveBeenCalled()
+    expect(await boot.raw('agent.startTurn', turn)).toMatchObject({
+      ok: false,
+      error: { code: 'CANCELLED' },
+    })
+  })
+
   it('shows a sanitized error box and quits when startup itself throws', async () => {
     const boot = await bootMain({ failSettings: true })
     await vi.waitFor(() => {
