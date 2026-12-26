@@ -2,13 +2,19 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Highlight, HighlightColor } from '../../shared/annotation.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from '../../shared/document.ts'
-import type { ImportPdfRequest, ImportPdfResponse, ListCardsRequest } from '../../shared/ipc.ts'
+import type {
+  ImportPdfRequest,
+  ImportPdfResponse,
+  ListCardsRequest,
+  UpdateDocumentProgressRequest,
+} from '../../shared/ipc.ts'
 import type { CardSourceRef, KnowledgeCard } from '../../shared/knowledge.ts'
 import { invalid, RequestError } from '../ipc/result.ts'
 import { openDatabase } from './migrations.ts'
 import { inspectPdf } from './pdf-inspect.ts'
 import { searchCardsInDb } from './repository-search.ts'
 import type { SecretCommitOp } from './rpc.ts'
+import type { CardRow, DocumentRow, HighlightRow, SpaceRow } from './repository-helpers.ts'
 import {
   HIGHLIGHT_COLORS,
   SPACE_CATEGORIES,
@@ -20,11 +26,9 @@ import {
   normalizeRelatedIds,
   normalizeTags,
   parseStringArray,
-  type CardRow,
-  type DocumentRow,
-  type HighlightRow,
-  type SpaceRow,
-  type SourceColumns,
+  sourceColumns,
+  insertHighlight,
+  updateProgress,
 } from './repository-helpers.ts'
 
 export function sanitizeStorageError(error: unknown): RequestError {
@@ -72,15 +76,11 @@ export class StorageRepository {
   }
 
   private getDocumentRow(id: string): DocumentRow | undefined {
-    return this.db
-      .prepare<unknown[], DocumentRow>('SELECT * FROM documents WHERE id = ?')
-      .get(id)
+    return this.db.prepare<unknown[], DocumentRow>('SELECT * FROM documents WHERE id = ?').get(id)
   }
 
   private getHighlightRow(id: string): HighlightRow | undefined {
-    return this.db
-      .prepare<unknown[], HighlightRow>('SELECT * FROM highlights WHERE id = ?')
-      .get(id)
+    return this.db.prepare<unknown[], HighlightRow>('SELECT * FROM highlights WHERE id = ?').get(id)
   }
 
   private getCardRow(id: string): CardRow | undefined {
@@ -116,25 +116,6 @@ export class StorageRepository {
       const highlight = this.getHighlightRow(source.highlightId)
       if (!highlight) throw notFound('Highlight not found')
       if (highlight.document_id !== source.documentId || highlight.page !== source.page) invalid()
-    }
-  }
-
-  private sourceColumns(source: CardSourceRef | undefined | null): SourceColumns {
-    if (!source) {
-      return {
-        documentId: null,
-        documentTitle: null,
-        page: null,
-        quote: null,
-        highlightId: null,
-      }
-    }
-    return {
-      documentId: source.documentId,
-      documentTitle: source.documentTitle,
-      page: source.page,
-      quote: source.quote ?? null,
-      highlightId: source.highlightId ?? null,
     }
   }
 
@@ -223,7 +204,9 @@ export class StorageRepository {
             )
             .all(input.spaceId)
         : this.db
-            .prepare<unknown[], DocumentRow>('SELECT * FROM documents ORDER BY created_at ASC, rowid ASC')
+            .prepare<unknown[], DocumentRow>(
+              'SELECT * FROM documents ORDER BY created_at ASC, rowid ASC',
+            )
             .all()
       return rows.map((row) => mapDocument(row))
     })
@@ -278,21 +261,18 @@ export class StorageRepository {
     }
   }
 
-  updateDocumentProgress(input: { documentId: string; lastReadPage: number }): StudyDocument {
+  getDocumentFile(id: string) {
+    return this.run(() => {
+      const row = this.getDocumentRow(id)
+      return row ? { id: row.id, filePath: row.file_path, contentHash: row.content_hash } : null
+    })
+  }
+
+  updateDocumentProgress(input: UpdateDocumentProgressRequest): StudyDocument {
     return this.run(() => {
       const row = this.getDocumentRow(input.documentId)
       if (!row) throw notFound('Document not found')
-      if (
-        !Number.isInteger(input.lastReadPage) ||
-        input.lastReadPage < 1 ||
-        input.lastReadPage > row.page_count
-      ) {
-        invalid()
-      }
-      const now = new Date().toISOString()
-      this.db
-        .prepare('UPDATE documents SET last_read_page = ?, updated_at = ? WHERE id = ?')
-        .run(input.lastReadPage, now, input.documentId)
+      updateProgress(this.db, row, input)
       return mapDocument(this.getDocumentRow(input.documentId)!)
     })
   }
@@ -349,34 +329,8 @@ export class StorageRepository {
       const { anchor } = input
       if (!anchor || typeof anchor !== 'object') invalid()
       this.requirePage(anchor)
-      if (typeof anchor.exactQuote !== 'string' || !anchor.exactQuote.trim()) invalid()
-      if (!HIGHLIGHT_COLORS.includes(input.color)) invalid()
-      if (input.note !== undefined && typeof input.note !== 'string') invalid()
       if (input.linkedCardId !== undefined) this.requireCardExists(input.linkedCardId)
-      const id = randomUUID()
-      const now = new Date().toISOString()
-      this.db
-        .prepare(
-          `INSERT INTO highlights
-            (id, document_id, page, exact_quote, prefix, suffix, start_offset, end_offset,
-             color, note, linked_card_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          id,
-          anchor.documentId,
-          anchor.page,
-          anchor.exactQuote,
-          anchor.prefix ?? null,
-          anchor.suffix ?? null,
-          anchor.startOffset ?? null,
-          anchor.endOffset ?? null,
-          input.color,
-          input.note ?? null,
-          input.linkedCardId ?? null,
-          now,
-          now,
-        )
+      const id = insertHighlight(this.db, input)
       return mapHighlight(this.getHighlightRow(id)!)
     })
   }
@@ -437,9 +391,7 @@ export class StorageRepository {
       }
       if (input.tag !== undefined) {
         if (typeof input.tag !== 'string' || !input.tag) invalid()
-        where.push(
-          'EXISTS (SELECT 1 FROM card_tags t WHERE t.card_id = cards.id AND t.tag = ?)',
-        )
+        where.push('EXISTS (SELECT 1 FROM card_tags t WHERE t.card_id = cards.id AND t.tag = ?)')
         params.push(input.tag)
       }
       const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
@@ -472,7 +424,7 @@ export class StorageRepository {
       const relatedIds = normalizeRelatedIds(input.relatedCardIds)
       this.validateRelatedIds(relatedIds)
       const tags = normalizeTags(input.tags)
-      const source = this.sourceColumns(input.source)
+      const source = sourceColumns(input.source)
       const id = randomUUID()
       const now = new Date().toISOString()
       const create = this.db.transaction(() => {
@@ -528,7 +480,8 @@ export class StorageRepository {
         relatedIds = normalizeRelatedIds(input.relatedCardIds, input.cardId)
         this.validateRelatedIds(relatedIds)
       }
-      const tags = input.tags === undefined ? parseStringArray(row.tags_json) : normalizeTags(input.tags)
+      const tags =
+        input.tags === undefined ? parseStringArray(row.tags_json) : normalizeTags(input.tags)
       const source =
         input.source === undefined
           ? {
@@ -538,7 +491,7 @@ export class StorageRepository {
               quote: row.source_quote,
               highlightId: row.source_highlight_id,
             }
-          : this.sourceColumns(input.source)
+          : sourceColumns(input.source)
       const title = input.title === undefined ? row.title : input.title.trim()
       const body = input.body === undefined ? row.body : input.body
       const update = this.db.transaction(() => {
@@ -589,10 +542,7 @@ export class StorageRepository {
           if (!related.includes(input.cardId)) continue
           this.db
             .prepare('UPDATE cards SET related_card_ids_json = ? WHERE id = ?')
-            .run(
-              JSON.stringify(related.filter((id) => id !== input.cardId)),
-              other.id,
-            )
+            .run(JSON.stringify(related.filter((id) => id !== input.cardId)), other.id)
         }
         this.db.prepare('DELETE FROM cards WHERE id = ?').run(input.cardId)
       })

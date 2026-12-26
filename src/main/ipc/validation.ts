@@ -1,10 +1,11 @@
+import type { NormalizedRect } from '../../shared/document.ts'
 import type { IpcInvokeChannel, IpcInvokeRequest } from '../../shared/ipc.ts'
 import { invalid } from './result.ts'
 
 type Check = (value: unknown) => boolean
 const text = (value: unknown) => typeof value === 'string'
 const nonempty: Check = (value) => text(value) && value.trim().length > 0
-const natural = (value: unknown) =>
+const natural = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const positive: Check = (value) => natural(value) && value !== 0
 const optional =
@@ -40,6 +41,24 @@ function shape(fields: Record<string, Check>): Check {
     )
 }
 
+export function validPageCount(value: unknown): value is number {
+  return natural(value) && value > 0 && value <= 2_147_483_647
+}
+
+const unit = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
+const size: Check = (v) => unit(v) && v > 0
+const rect = shape({ x: unit, y: unit, width: size, height: size })
+
+export function validRects(value: unknown): value is NormalizedRect[] {
+  if (!Array.isArray(value) || value.length > 200 || Object.keys(value).length !== value.length)
+    return false
+  for (const r of value) {
+    if (!rect(r) || r.x + r.width > 1.001 || r.y + r.height > 1.001) return false
+  }
+  return true
+}
+
 const anchorFields = shape({
   documentId: nonempty,
   page: positive,
@@ -48,6 +67,7 @@ const anchorFields = shape({
   suffix: optional(text),
   startOffset: optional(natural),
   endOffset: optional(natural),
+  rects: optional(validRects),
 })
 const anchor: Check = (value) => {
   if (!plain(value) || !anchorFields(value)) return false
@@ -113,7 +133,11 @@ const checks = {
     title: optional(nonempty),
     tags: optional(strings),
   }),
-  'documents.updateProgress': shape({ documentId: nonempty, lastReadPage: positive }),
+  'documents.updateProgress': shape({
+    documentId: nonempty,
+    lastReadPage: positive,
+    pageCount: optional(validPageCount),
+  }),
   'documents.delete': shape({ documentId: nonempty }),
   'highlights.listByDocument': shape({ documentId: nonempty }),
   'highlights.create': shape({

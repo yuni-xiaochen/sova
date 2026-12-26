@@ -47,6 +47,7 @@ if (typeof dbPath !== 'string' || !dbPath) {
       listSpaces: async () => repository.listSpaces(),
       createSpace: async (request) => repository.createSpace(request),
       deleteSpace: async (request) => repository.deleteSpace(request),
+      getDocumentFile: async (id) => repository.getDocumentFile(id),
       listDocuments: async (request) => repository.listDocuments(request),
       importPdf: (request) => repository.importPdf(request),
       updateDocumentProgress: async (request) => repository.updateDocumentProgress(request),

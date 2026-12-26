@@ -13,6 +13,10 @@ export function WorkbenchShell() {
   const sidebarCollapsed = useShell((s) => s.sidebarCollapsed)
   const inspectorCollapsed = useShell((s) => s.inspectorCollapsed)
 
+  useEffect(() => {
+    if (!inspectorCollapsed && right.current?.isCollapsed()) right.current.expand()
+  }, [inspectorCollapsed, right])
+
   function toggle(side: typeof left) {
     const panel = side.current
     if (panel?.isCollapsed()) panel.expand()

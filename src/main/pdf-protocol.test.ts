@@ -1,0 +1,114 @@
+import { createReadStream } from 'node:fs'
+import { once } from 'node:events'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { assetPath, createPdfHandler, fileBody, parsePdfUrl } from './pdf-protocol.ts'
+import { workspace, writePdf } from './storage/test-harness.ts'
+
+const url = 'sova-pdf://doc/book-1'
+async function setup() {
+  const dir = await workspace()
+  const { bytes, path } = await writePdf(dir, 'test.pdf', 100)
+  const getDocumentFile = vi.fn(async (id: string) =>
+    id === 'unknown'
+      ? null
+      : { id, contentHash: 'hash', filePath: id === 'book-1' ? path : join(dir, id + '.pdf') },
+  )
+  return {
+    bytes,
+    path,
+    getDocumentFile,
+    handle: createPdfHandler({ getDocumentFile }, 'http://localhost:5173'),
+  }
+}
+
+it('rejects path input, unknown origins and unsupported methods before querying storage', async () => {
+  const { handle, getDocumentFile } = await setup()
+  for (const suffix of ['', 'one/two', 'one%2ftwo', 'a..b', 'a%5Cb', 'a?path=foo', 'a%00']) {
+    expect((await handle(new Request('sova-pdf://doc/' + suffix))).status).toBe(400)
+  }
+  expect((await handle(new Request(url, { method: 'POST' }))).status).toBe(405)
+  expect(
+    (await handle(new Request(url, { headers: { Origin: 'https://example.org' } }))).status,
+  ).toBe(403)
+  expect(getDocumentFile).not.toHaveBeenCalled()
+  for (const [id, code] of [
+    ['unknown', 'DOCUMENT_NOT_FOUND'],
+    ['gone', 'FILE_MISSING'],
+  ]) {
+    const res = await handle(new Request('sova-pdf://doc/' + id))
+    expect(res.status).toBe(404)
+    expect(res.headers.get('X-Sova-Pdf-Error')).toBe(code)
+  }
+})
+
+it('serves HEAD, full files and single ranges from the stored path', async () => {
+  const { handle, bytes, getDocumentFile } = await setup()
+  for (const origin of ['null', 'file://', 'http://localhost:5173']) {
+    const head = await handle(new Request(url, { method: 'HEAD', headers: { origin } }))
+    expect(head.status).toBe(200)
+    expect(head.body).toBeNull()
+    expect(head.headers.get('Content-Length')).toBe(String(bytes.length))
+    expect(head.headers.get('Accept-Ranges')).toBe('bytes')
+    expect(head.headers.get('Access-Control-Allow-Origin')).toBe(origin)
+  }
+  const full = await handle(new Request(url))
+  expect(getDocumentFile).toHaveBeenCalledWith('book-1')
+  expect(Buffer.from(await full.arrayBuffer())).toEqual(bytes)
+  for (const [range, start, end] of [
+    ['0-1023', 0, 1023],
+    ['1024-', 1024, bytes.length - 1],
+    ['-512', bytes.length - 512, bytes.length - 1],
+  ] as const) {
+    const res = await handle(new Request(url, { headers: { Range: 'bytes=' + range } }))
+    expect(res.status).toBe(206)
+    expect(res.headers.get('Content-Range')).toBe(`bytes ${start}-${end}/${bytes.length}`)
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes.subarray(start, end + 1))
+  }
+  for (const range of [
+    'bytes=-0',
+    'bytes=1-0',
+    'bytes=0-2,4-5',
+    'other=0-',
+    'bytes=' + bytes.length + '-',
+  ]) {
+    const res = await handle(new Request(url, { headers: { range } }))
+    expect(res.status).toBe(416)
+    expect(res.headers.get('Content-Range')).toBe('bytes */' + bytes.length)
+  }
+})
+
+it('destroys the actual stream and releases its handle for cancel and abort', async () => {
+  const { path } = await setup()
+  for (const cancel of [true, false]) {
+    const stream = createReadStream(path, { highWaterMark: 16 })
+    const closed = once(stream, 'close')
+    const controller = new AbortController()
+    const reader = fileBody(stream, controller.signal).getReader()
+    await reader.read()
+    if (cancel) await reader.cancel()
+    else controller.abort()
+    expect(stream.destroyed).toBe(true)
+    await closed
+    expect(stream.closed).toBe(true)
+  }
+})
+
+it('limits offline assets to named buckets, file types and a single path component', async () => {
+  const { handle, getDocumentFile } = await setup()
+  const root = 'sova-pdf://assets/'
+  for (const path of [
+    'bad/a.js',
+    'worker/a..b.js',
+    'cmaps/../x.js',
+    'worker/%2e%2e%2fa.js',
+    'worker/a.map',
+    'worker/x/y.js',
+  ])
+    expect(parsePdfUrl(root + path)).toBeNull()
+  expect(assetPath('root', '../escape.mjs')).toBeNull()
+  const res = await handle(new Request(root + 'worker/pdf.worker.min.mjs', { method: 'HEAD' }))
+  expect(res.status).toBe(200)
+  expect(res.headers.get('content-type')).toContain('text/javascript')
+  expect(getDocumentFile).not.toHaveBeenCalled()
+})

@@ -1,14 +1,27 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeTheme,
+  protocol,
+  safeStorage,
+  session,
+} from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type { ThemeMode } from '../shared/ipc.ts'
 import { registerIpc } from './ipc/index.ts'
-import { openSettings, type Settings } from './ipc/settings.ts'
+import type { Settings } from './ipc/settings.ts'
+import { openSettings } from './ipc/settings.ts'
+import { createPdfHandler, SOVA_PDF_PRIVILEGES, SOVA_PDF_SCHEME } from './pdf-protocol.ts'
 import { installMenu } from './menu.ts'
 import { developmentEntry } from './renderer-url.ts'
 import { createStorageClient } from './storage/client.ts'
 import { createElectronSecretCipher, createStorageSecretStore } from './storage/secrets.ts'
+
+protocol.registerSchemesAsPrivileged([{ scheme: SOVA_PDF_SCHEME, privileges: SOVA_PDF_PRIVILEGES }])
 
 let win: BrowserWindow | undefined
 
@@ -140,6 +153,11 @@ function manageQuit(
 async function start() {
   const userData = app.getPath('userData')
   const storage = createStorageClient({ dbPath: join(userData, 'sova.db') })
+  const dev = import.meta.env.DEV && !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+  session.defaultSession.protocol.handle(
+    SOVA_PDF_SCHEME,
+    createPdfHandler(storage, dev ? developmentEntry(dev).origin : undefined),
+  )
   let activeSettings: Settings | undefined
   manageQuit(storage, () => activeSettings)
   const cipher = createElectronSecretCipher(safeStorage)
@@ -174,7 +192,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })
-  void app.whenReady()
+  void app
+    .whenReady()
     .then(start)
     .catch(() => {
       dialog.showErrorBox('sova', '应用启动失败，请稍后重试')
