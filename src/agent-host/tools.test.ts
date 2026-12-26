@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -18,7 +18,8 @@ afterEach(async () => {
 })
 
 async function workspace() {
-  const dir = await mkdtemp(join(tmpdir(), 'sova-agent-tools-'))
+  // Import stores canonical paths; resolve Windows 8.3 short temp dirs (RUNNER~1) like production.
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'sova-agent-tools-')))
   directories.push(dir)
   return dir
 }

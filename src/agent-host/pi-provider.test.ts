@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -204,7 +204,8 @@ describe('PiAgentProvider against a local OpenAI-compatible SSE server', () => {
   })
 
   it('runs custom tool calls end-to-end and feeds tool results back to the model', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'sova-pi-'))
+    // Import stores canonical paths; resolve Windows 8.3 short temp dirs (RUNNER~1) like production.
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'sova-pi-')))
     directories.push(dir)
     const bytes = buildTextPdf(['Gradient descent formula theta update'])
     const filePath = join(dir, 'optimization.pdf')
