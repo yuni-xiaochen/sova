@@ -125,6 +125,16 @@ export const validSettings = shape({
 })
 
 const noRequest: Check = (value) => value === undefined
+const agentTurn = shape({
+  ...turn,
+  role: oneOf('tutor', 'researcher', 'curator'),
+  prompt: nonempty,
+  action: optional(oneOf('explain', 'derive-formula', 'example', 'save-card', 'add-vocab')),
+  selection: optional(anchor),
+  surroundingContext: optional(text),
+  documentId: optional(nonempty),
+  currentPage: optional(positive),
+})
 const checks = {
   'spaces.list': noRequest,
   'spaces.create': shape({
@@ -174,15 +184,21 @@ const checks = {
     source: optional(nullable(source)),
   }),
   'cards.delete': shape({ cardId: nonempty }),
-  'agent.startTurn': shape({
+  'agent.startTurn': (value) => {
+    if (!agentTurn(value)) return false
+    const request = value as {
+      documentId?: string
+      selection?: { documentId?: string }
+    }
+    if (request.documentId && request.selection?.documentId) {
+      return request.documentId.trim() === request.selection.documentId.trim()
+    }
+    return true
+  },
+  'agent.cancelTurn': shape({
     ...turn,
-    role: oneOf('tutor', 'researcher', 'curator'),
-    prompt: nonempty,
-    action: optional(oneOf('explain', 'derive-formula', 'example', 'save-card', 'add-vocab')),
-    selection: optional(anchor),
-    surroundingContext: optional(text),
+    clearSession: optional((value) => typeof value === 'boolean'),
   }),
-  'agent.cancelTurn': shape(turn),
   'settings.get': noRequest,
   'settings.update': shape({
     theme: optional(theme),

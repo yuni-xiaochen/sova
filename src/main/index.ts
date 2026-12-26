@@ -12,6 +12,7 @@ import {
 } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type { ThemeMode } from '../shared/ipc.ts'
+import { createAgentHost, type AgentHost } from '../agent-host/index.ts'
 import { registerIpc } from './ipc/index.ts'
 import type { Settings } from './ipc/settings.ts'
 import { openSettings } from './ipc/settings.ts'
@@ -24,6 +25,7 @@ import { createElectronSecretCipher, createStorageSecretStore } from './storage/
 protocol.registerSchemesAsPrivileged([{ scheme: SOVA_PDF_SCHEME, privileges: SOVA_PDF_PRIVILEGES }])
 
 let win: BrowserWindow | undefined
+let quitStarted = false
 
 function backgroundColor() {
   return nativeTheme.shouldUseDarkColors ? __SOVA_BG_SIDEBAR_DARK__ : __SOVA_BG_SIDEBAR_LIGHT__
@@ -112,11 +114,24 @@ function waitForDrain(drain: Promise<void>) {
 function manageQuit(
   storage: ReturnType<typeof createStorageClient>,
   getSettings: () => Settings | undefined,
+  getAgentHost?: () => AgentHost | undefined,
+  disposeAgentIpc?: () => void,
 ) {
   let closed = false
   let closing: Promise<void> | undefined
   function beginClose() {
     closing ??= (async () => {
+      try {
+        // Close IPC entry first and abort validating/streaming turn controllers.
+        disposeAgentIpc?.()
+      } catch {
+        // Agent IPC teardown must not block quit.
+      }
+      try {
+        getAgentHost?.()?.dispose()
+      } catch {
+        // Agent host teardown must not block quit.
+      }
       try {
         const settings = getSettings()
         if (settings) await waitForDrain(settings.drain())
@@ -139,11 +154,13 @@ function manageQuit(
     })
   }
   app.on('before-quit', (event) => {
+    quitStarted = true
     if (closed) return
     event.preventDefault()
     if (!closing) finishQuit()
   })
   app.on('will-quit', (event) => {
+    quitStarted = true
     if (closed) return
     event.preventDefault()
     if (!closing) finishQuit()
@@ -151,6 +168,7 @@ function manageQuit(
 }
 
 async function start() {
+  if (quitStarted) return
   const userData = app.getPath('userData')
   const storage = createStorageClient({ dbPath: join(userData, 'sova.db') })
   const dev = import.meta.env.DEV && !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -159,16 +177,40 @@ async function start() {
     createPdfHandler(storage, dev ? developmentEntry(dev).origin : undefined),
   )
   let activeSettings: Settings | undefined
-  manageQuit(storage, () => activeSettings)
+  let agentHost: AgentHost | undefined
+  let disposeAgentIpc: (() => void) | undefined
+  manageQuit(
+    storage,
+    () => activeSettings,
+    () => agentHost,
+    () => disposeAgentIpc?.(),
+  )
   const cipher = createElectronSecretCipher(safeStorage)
   const settings = await openSettings(userData, applyTheme, {
     cipher,
     secrets: createStorageSecretStore(storage),
   })
+  // Quit may have completed while settings initialization was in flight; do not
+  // create providers, register IPC handlers, or open a window after teardown.
+  if (quitStarted) return
   activeSettings = settings
+  agentHost = createAgentHost({ storage, settings })
   applyTheme(settings.getTheme())
   nativeTheme.on('updated', refreshBackground)
-  registerIpc(ipcMain, settings, () => win?.webContents, storage, choosePdfFile)
+  const ipcLifecycle = registerIpc(
+    ipcMain,
+    settings,
+    () => win?.webContents,
+    storage,
+    choosePdfFile,
+    agentHost,
+  )
+  disposeAgentIpc = ipcLifecycle.dispose
+  if (quitStarted) {
+    disposeAgentIpc()
+    agentHost.dispose()
+    return
+  }
   installMenu(async (theme) => {
     try {
       await settings.update({ theme })
@@ -178,7 +220,7 @@ async function start() {
   })
   openWindow()
   app.on('activate', () => {
-    if (!win) openWindow()
+    if (!win && !quitStarted) openWindow()
   })
 }
 
@@ -196,6 +238,7 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(start)
     .catch(() => {
+      if (quitStarted) return
       dialog.showErrorBox('sova', '应用启动失败，请稍后重试')
       app.quit()
     })

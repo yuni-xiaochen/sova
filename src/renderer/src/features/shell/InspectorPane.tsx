@@ -1,25 +1,16 @@
 import { Tabs } from '@base-ui/react/tabs'
-import { ArrowUpRight, Layers, MessagesSquare, Square } from 'lucide-react'
+import { Layers, MessagesSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
-import { Owl } from '../../components/ui/Owl.tsx'
+import { AgentChatPanel } from '../agents/AgentChatPanel.tsx'
 import { selectedDocument, useShell } from './store.ts'
 
 import type {
   CitationJumpTarget,
   KnowledgeCard,
   NormalizedRect,
-  SelectionAction,
 } from '../../../../shared/index.ts'
 import type { SelectionActionEvent } from './store.ts'
-
-const labels: Record<SelectionAction, string> = {
-  explain: '大白话解释',
-  'derive-formula': '推导公式',
-  example: '举例子',
-  'save-card': '收入知识卡片',
-  'add-vocab': '加入生词本',
-}
 
 function Citation({
   target,
@@ -39,138 +30,6 @@ function Citation({
     >
       P.{target.anchor.page}
     </Button>
-  )
-}
-
-function Tutor({ documentId }: { documentId: string }) {
-  const pending = useShell((s) => s.pendingSelectionAction)
-  const [context, setContext] = useState<SelectionActionEvent>()
-  const [citations, setCitations] = useState<CitationJumpTarget[]>([])
-  const turn = useRef<{ sessionId: string; turnId: string } | null>(null)
-  const [running, setRunning] = useState(false)
-  const [answer, setAnswer] = useState('')
-  const [error, setError] = useState(false)
-  const prompt = '我该如何阅读这一页？'
-
-  useEffect(() => {
-    const off = window.sova.on('agent.streamEvent', ({ sessionId, event }) => {
-      if (
-        !turn.current ||
-        sessionId !== turn.current.sessionId ||
-        event.turnId !== turn.current.turnId
-      )
-        return
-      if (event.type === 'delta.text') setAnswer((prev) => prev + event.text)
-      if (event.type === 'citation.added') setCitations((prev) => [...prev, event.citation])
-      if (event.type === 'turn.completed' || event.type === 'turn.error') {
-        turn.current = null
-        setRunning(false)
-        if (event.type === 'turn.error') {
-          if (event.code === 'CANCELLED') setAnswer((prev) => prev + '（已停止）')
-          else setError(true)
-        }
-      }
-    })
-    return () => {
-      off()
-      if (turn.current) void window.sova.invoke('agent.cancelTurn', turn.current)
-      turn.current = null
-    }
-  }, [])
-
-  async function start(event?: SelectionActionEvent) {
-    if (turn.current) void window.sova.invoke('agent.cancelTurn', turn.current)
-    const request = {
-      sessionId: event?.anchor.documentId ?? documentId,
-      turnId: crypto.randomUUID(),
-    }
-    turn.current = request
-    setContext(event)
-    setCitations([])
-    setRunning(true)
-    setAnswer('')
-    setError(false)
-    try {
-      const started = await window.sova.invoke('agent.startTurn', {
-        ...request,
-        role: 'tutor',
-        prompt: event ? labels[event.action] : prompt,
-        ...(event
-          ? {
-              action: event.action,
-              selection: event.anchor,
-              surroundingContext: event.surroundingContext,
-            }
-          : {}),
-      })
-      if (!started.ok) throw new Error()
-    } catch {
-      if (turn.current === request) {
-        turn.current = null
-        setRunning(false)
-        setError(true)
-      }
-    }
-  }
-
-  useEffect(() => {
-    if (!pending || pending.action === 'save-card') return
-    const state = useShell.getState()
-    if (state.pendingSelectionAction?.id !== pending.id) return
-    state.clearPendingSelectionAction(pending.id)
-    void start(pending)
-  }, [pending])
-
-  async function demo() {
-    const request = turn.current
-    if (!request) return start()
-    const cancelled = await window.sova.invoke('agent.cancelTurn', request)
-    if (!cancelled.ok && turn.current === request) setError(true)
-  }
-
-  return (
-    <div className="tutor">
-      <div className="flex items-center gap-2">
-        <Owl />
-        <strong>伴读助教</strong>
-        <span className="badge">演示</span>
-      </div>
-      {context ? (
-        <article className="mt-3 rounded-[var(--radius-card)] bg-surface p-3">
-          <strong>{labels[context.action]}</strong>
-          <p className="text-caption text-muted">{context.documentTitle}</p>
-          <blockquote className="my-2 line-clamp-5">{context.anchor.exactQuote}</blockquote>
-          <Citation
-            target={{ label: context.documentTitle, anchor: context.anchor }}
-            rects={context.anchor.rects}
-            highlightId={context.highlightId}
-          />
-        </article>
-      ) : (
-        <p className="mt-3 text-secondary">从当前页开始，试试一段伴读建议。</p>
-      )}
-      <Button className="demo mt-4" onClick={demo} disabled={!documentId && !running}>
-        {running ? (
-          <>
-            <Square />
-            停止生成
-          </>
-        ) : (
-          <>
-            {prompt}
-            <ArrowUpRight />
-          </>
-        )}
-      </Button>
-      <div aria-live="polite" className="mt-5">
-        {running && !answer && <div className="skeleton" aria-label="正在生成" />}
-        {answer}
-        {citations.map((citation, i) => (
-          <Citation key={i} target={citation} />
-        ))}
-      </div>
-      {error && <p role="alert">演示请求失败，请重试。</p>}
-    </div>
   )
 }
 
@@ -241,6 +100,7 @@ function CardList({ cards }: { cards: KnowledgeCard[] }) {
 
 function Cards({ documentId, active }: { documentId?: string; active: boolean }) {
   const pending = useShell((s) => s.pendingSelectionAction)
+  const cardsVersion = useShell((s) => s.cardsVersion)
   const [cards, setCards] = useState<KnowledgeCard[]>()
   const [failures, setFailures] = useState<SelectionActionEvent[]>([])
   const saving = useRef(new Set<string>())
@@ -300,7 +160,7 @@ function Cards({ documentId, active }: { documentId?: string; active: boolean })
     return () => {
       current = false
     }
-  }, [documentId, revision, active])
+  }, [documentId, revision, active, cardsVersion])
   return (
     <>
       {failures
@@ -349,8 +209,8 @@ export function InspectorPane() {
           知识卡片
         </Tabs.Tab>
       </Tabs.List>
-      <Tabs.Panel value="tutor" className="inspector-content" keepMounted>
-        <Tutor documentId={doc?.id ?? ''} />
+      <Tabs.Panel value="tutor" className="inspector-content agent-panel-host" keepMounted>
+        <AgentChatPanel />
       </Tabs.Panel>
       <Tabs.Panel value="cards" className="inspector-content" keepMounted>
         <Cards documentId={doc?.id} active={tab === 'cards'} />

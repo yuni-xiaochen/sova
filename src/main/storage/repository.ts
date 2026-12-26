@@ -709,6 +709,31 @@ export class StorageRepository {
     })
   }
 
+  pendingSecretCommitProviders(): string[] {
+    return this.run(() => {
+      const row = this.db
+        .prepare<unknown[], { ops_json: string }>(
+          'SELECT ops_json FROM pending_secret_commits WHERE id = 1',
+        )
+        .get()
+      if (!row) return []
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(row.ops_json)
+      } catch {
+        return []
+      }
+      if (!Array.isArray(parsed)) return []
+      const providers = new Set<string>()
+      for (const op of parsed) {
+        if (!op || typeof op !== 'object') continue
+        const providerId = (op as { providerId?: unknown }).providerId
+        if (typeof providerId === 'string' && providerId) providers.add(providerId)
+      }
+      return [...providers]
+    })
+  }
+
   abortPendingSecretCommit(commitId: string) {
     this.run(() => {
       if (typeof commitId !== 'string' || !commitId) invalid()

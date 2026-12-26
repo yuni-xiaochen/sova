@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openSettings } from '../ipc/settings.ts'
+import { StorageRepository } from './repository.ts'
 import { createStorageSecretStore, type ProviderSecretStore } from './secrets.ts'
 import { createClient, expectCode, fakeCipher, workspace } from './test-harness.ts'
 
@@ -33,22 +34,20 @@ function deferred() {
   return { promise, resolve }
 }
 
-function observeStartupReconcile(store: ProviderSecretStore) {
-  let startup: Promise<unknown> | undefined
-  const wrapped: ProviderSecretStore = {
-    ...store,
-    reconcile: (settingsHash) => {
-      const pending = store.reconcile(settingsHash)
-      if (!startup) startup = pending
-      return pending
-    },
-  }
+function repositorySecretStore(repository: StorageRepository): ProviderSecretStore {
   return {
-    store: wrapped,
-    async wait() {
-      expect(startup).toBeDefined()
-      await startup
-    },
+    list: async () => repository.listProviderSecrets(),
+    has: async (providerId) => repository.hasProviderSecret(providerId),
+    get: async (providerId) => repository.getProviderSecret(providerId),
+    set: async (providerId, encrypted) => repository.setProviderSecret(providerId, encrypted),
+    delete: async (providerId) => repository.deleteProviderSecret(providerId),
+    stageCommit: async (settingsHash, commitId, ops) =>
+      repository.stageSecretCommit(settingsHash, commitId, ops),
+    abortCommit: async (commitId) => repository.abortPendingSecretCommit(commitId),
+    hasPendingCommit: async () => repository.hasPendingSecretCommit(),
+    pendingCommitProviders: async () => repository.pendingSecretCommitProviders(),
+    finalizeCommit: async (settingsHash) => repository.finalizePendingSecretCommit(settingsHash),
+    reconcile: async (settingsHash) => repository.reconcilePendingSecrets(settingsHash),
   }
 }
 
@@ -146,105 +145,6 @@ describe('atomic settings and secret commit staging', () => {
     expect(current.providers['openai-compatible']).toMatchObject({ model: '', hasApiKey: false })
   })
 
-  it('handles rename failure while the worker is unavailable and discards stale staging on restart', async () => {
-    const dir = await workspace()
-    const client = createClient(dir)
-    const cipher = fakeCipher(true)
-    const settings = await openSettings(dir, undefined, {
-      cipher,
-      secrets: createStorageSecretStore(client),
-    })
-    io.rename.mockImplementationOnce(async () => {
-      await client.close()
-      throw Object.assign(new Error('busy'), { code: 'EBUSY' })
-    })
-    await expectCode(
-      () => settings.update({ theme: 'dark', providers: { deepseek: { apiKey: 'sk-lost' } } }),
-      'STORAGE_ERROR',
-    )
-    const stale = await diskState(dir)
-    expect(stale.disk).toBeUndefined()
-    expect(stale.secrets).toEqual([])
-    expect(stale.pending).toHaveLength(1)
-
-    const restarted = createClient(dir)
-    const observed = observeStartupReconcile(createStorageSecretStore(restarted))
-    const reopened = await openSettings(dir, undefined, {
-      cipher,
-      secrets: observed.store,
-    })
-    await observed.wait()
-    const reconciled = await diskState(dir)
-    expect(reconciled.pending).toEqual([])
-    expect(reconciled.secrets).toEqual([])
-    expect((await reopened.get()).theme).toBe('system')
-    expect((await reopened.get()).providers.deepseek.hasApiKey).toBe(false)
-  })
-
-  it('recovers a crash between rename and secret finalization on restart', async () => {
-    const dir = await workspace()
-    const client = createClient(dir)
-    const cipher = fakeCipher(true)
-    const applyTheme = vi.fn()
-    const realStore = createStorageSecretStore(client)
-    let armed = false
-    const crashingStore: ProviderSecretStore = {
-      ...realStore,
-      stageCommit: async (settingsHash, commitId, ops) => {
-        await realStore.stageCommit(settingsHash, commitId, ops)
-        armed = true
-      },
-      finalizeCommit: async (settingsHash) => {
-        if (armed) throw new Error('worker crashed')
-        return realStore.finalizeCommit(settingsHash)
-      },
-      reconcile: async (settingsHash) => {
-        if (armed) throw new Error('worker crashed')
-        return realStore.reconcile(settingsHash)
-      },
-    }
-    const settings = await openSettings(dir, applyTheme, {
-      cipher,
-      secrets: crashingStore,
-    })
-    await expectCode(
-      () =>
-        settings.update({
-          theme: 'dark',
-          providers: { deepseek: { apiKey: 'sk-crash', model: 'crash-model' } },
-        }),
-      'STORAGE_ERROR',
-    )
-    expect(applyTheme).toHaveBeenCalledWith('dark')
-    expect(settings.getTheme()).toBe('dark')
-    const crashed = await diskState(dir)
-    expect(crashed.disk).toBeTruthy()
-    expect(JSON.parse(crashed.disk!)).toMatchObject({
-      theme: 'dark',
-      providers: { deepseek: { model: 'crash-model' } },
-    })
-    expect(crashed.disk).not.toContain('sk-crash')
-    expect(crashed.disk).not.toContain('"apiKey"')
-    expect(crashed.secrets).toEqual([])
-    expect(crashed.pending).toHaveLength(1)
-
-    await client.close()
-    const restarted = createClient(dir)
-    const observed = observeStartupReconcile(createStorageSecretStore(restarted))
-    const reopened = await openSettings(dir, undefined, {
-      cipher,
-      secrets: observed.store,
-    })
-    await observed.wait()
-    const recovered = await diskState(dir)
-    expect(recovered.pending).toEqual([])
-    expect(recovered.secrets).toHaveLength(1)
-    expect(recovered.secrets[0]!.provider_id).toBe('deepseek')
-    expect(recovered.secrets[0]!.encrypted_key.toString('utf8')).not.toContain('sk-crash')
-    expect(await reopened.getProviderApiKey('deepseek')).toBe('sk-crash')
-    expect((await reopened.get()).providers.deepseek.hasApiKey).toBe(true)
-    expect(await readFile(join(dir, 'settings.json'), 'utf8')).toBe(crashed.disk)
-  })
 
   it('drains in-flight settings writes, rejects new writes while draining and preserves all state', async () => {
     const dir = await workspace()
@@ -507,5 +407,374 @@ describe('atomic settings and secret commit staging', () => {
     await secondDrain
     expect(getDone).toBe(true)
     expect(secondDrainDone).toBe(true)
+  })
+
+  it('fails closed for remote provider access until a failed secret commit is verified', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    let armed = false
+    let broken = true
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    const settings = await openSettings(dir, undefined, { cipher, secrets: crashingStore })
+    await expectCode(
+      () =>
+        settings.update({
+          activeProvider: 'deepseek',
+          providers: {
+            deepseek: {
+              apiKey: 'sk-new-key',
+              baseUrl: 'http://new.example/v1',
+              model: 'new-model',
+            },
+          },
+        }),
+      'STORAGE_ERROR',
+    )
+    io.readFile.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+
+    broken = false
+    const recovered = await settings.getActiveProviderAccess()
+    expect(recovered).toMatchObject({
+      activeProvider: 'deepseek',
+      apiKey: 'sk-new-key',
+      config: { baseUrl: 'http://new.example/v1', model: 'new-model', hasApiKey: true },
+    })
+  })
+
+  it('fails closed when a staged secret commit cannot reconcile against readable settings', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    let armed = false
+    let broken = true
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    const settings = await openSettings(dir, undefined, { cipher, secrets: crashingStore })
+    await expectCode(
+      () =>
+        settings.update({
+          activeProvider: 'openai-compatible',
+          providers: { 'openai-compatible': { apiKey: 'sk-mismatch', model: 'm' } },
+        }),
+      'STORAGE_ERROR',
+    )
+    const db = new Database(join(dir, 'sova.db'))
+    try {
+      db.prepare('UPDATE pending_secret_commits SET settings_hash = ? WHERE id = 1').run('mismatch')
+    } finally {
+      db.close()
+    }
+    broken = false
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+    // A subsequent call still refuses because verification could not be confirmed.
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+  })
+
+  it('keeps local fake-agent access available while a remote secret commit is unverified', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    let armed = false
+    let broken = true
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    const settings = await openSettings(dir, undefined, { cipher, secrets: crashingStore })
+    await expectCode(
+      () =>
+        settings.update({
+          activeProvider: 'fake-agent',
+          providers: { deepseek: { apiKey: 'sk-unused' } },
+        }),
+      'STORAGE_ERROR',
+    )
+    io.readFile.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+    const access = await settings.getActiveProviderAccess()
+    expect(access.activeProvider).toBe('fake-agent')
+    expect('apiKey' in access).toBe(false)
+  })
+
+  it('keeps remote provider access fail-closed after a mismatched pending commit and recovers after a fresh commit', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    let armed = false
+    let broken = true
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    const settings = await openSettings(dir, undefined, { cipher, secrets: crashingStore })
+    await expectCode(
+      () =>
+        settings.update({
+          activeProvider: 'deepseek',
+          providers: {
+            deepseek: {
+              apiKey: 'sk-unconfirmed',
+              baseUrl: 'http://new.example/v1',
+              model: 'new-model',
+            },
+          },
+        }),
+      'STORAGE_ERROR',
+    )
+    const crashed = await diskState(dir)
+    const db = new Database(join(dir, 'sova.db'))
+    try {
+      db.prepare('UPDATE pending_secret_commits SET settings_hash = ? WHERE id = 1').run('mismatch')
+    } finally {
+      db.close()
+    }
+    broken = false
+    await expectCode(() => settings.update({ theme: 'dark' }), 'STORAGE_ERROR')
+    expect(settings.getTheme()).toBe('system')
+    expect((await diskState(dir)).disk).toBe(crashed.disk)
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+
+    await settings.update({ providers: { deepseek: { apiKey: 'sk-recovered' } } })
+    const recovered = await settings.getActiveProviderAccess()
+    expect(recovered).toMatchObject({
+      activeProvider: 'deepseek',
+      apiKey: 'sk-recovered',
+      config: {
+        baseUrl: 'http://new.example/v1',
+        model: 'new-model',
+        hasApiKey: true,
+      },
+    })
+  })
+
+  it('keeps settings.json untouched when pending secret reconciliation fails under a read-only database', async () => {
+    const dir = await workspace()
+    const repository = new StorageRepository(join(dir, 'sova.db'))
+    const cipher = fakeCipher(true)
+    const realStore = repositorySecretStore(repository)
+    const db = (repository as unknown as { db: Database.Database }).db
+    let armed = false
+    let crashNext = false
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        if (crashNext) armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    try {
+      const settings = await openSettings(dir, undefined, { cipher, secrets: crashingStore })
+      await settings.update({
+        activeProvider: 'deepseek',
+        providers: {
+          deepseek: {
+            apiKey: 'sk-old-key',
+            baseUrl: 'http://old.example/v1',
+            model: 'old-model',
+          },
+        },
+      })
+      crashNext = true
+      await expectCode(
+        () =>
+          settings.update({
+            theme: 'dark',
+            providers: {
+              deepseek: {
+                apiKey: 'sk-new-key',
+                baseUrl: 'http://new.example/v1',
+                model: 'new-model',
+              },
+            },
+          }),
+        'STORAGE_ERROR',
+      )
+      const crashed = await diskState(dir)
+      expect(crashed.pending).toHaveLength(1)
+      expect(crashed.secrets).toHaveLength(1)
+      expect(cipher.decryptString(crashed.secrets[0]!.encrypted_key)).toBe('sk-old-key')
+
+      armed = false
+      db.pragma('query_only = ON')
+      await expectCode(() => settings.update({ theme: 'light' }), 'STORAGE_ERROR')
+      const blocked = await diskState(dir)
+      expect(blocked.disk).toBe(crashed.disk)
+      expect(blocked.pending).toHaveLength(1)
+      expect(blocked.tmpExists).toBe(false)
+      expect(cipher.decryptString(blocked.secrets[0]!.encrypted_key)).toBe('sk-old-key')
+      db.pragma('query_only = OFF')
+    } finally {
+      try {
+        db.pragma('query_only = OFF')
+      } catch {}
+      repository.close()
+    }
+
+    const restartedRepository = new StorageRepository(join(dir, 'sova.db'))
+    try {
+      const restarted = await openSettings(dir, undefined, {
+        cipher,
+        secrets: repositorySecretStore(restartedRepository),
+      })
+      const access = await restarted.getActiveProviderAccess()
+      expect(access).toMatchObject({
+        activeProvider: 'deepseek',
+        apiKey: 'sk-new-key',
+        config: {
+          baseUrl: 'http://new.example/v1',
+          model: 'new-model',
+          hasApiKey: true,
+        },
+      })
+      const recovered = await diskState(dir)
+      expect(recovered.pending).toEqual([])
+      expect(cipher.decryptString(recovered.secrets[0]!.encrypted_key)).toBe('sk-new-key')
+    } finally {
+      restartedRepository.close()
+    }
+  })
+
+  it('recovering provider B pending commit does not clear unconfirmed protection for provider A', async () => {
+    const dir = await workspace()
+    const client = createClient(dir)
+    const cipher = fakeCipher(true)
+    const realStore = createStorageSecretStore(client)
+    let armed = false
+    let broken = true
+    const crashingStore: ProviderSecretStore = {
+      ...realStore,
+      stageCommit: async (settingsHash, commitId, ops) => {
+        await realStore.stageCommit(settingsHash, commitId, ops)
+        armed = true
+      },
+      finalizeCommit: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.finalizeCommit(settingsHash)
+      },
+      reconcile: async (settingsHash) => {
+        if (armed && broken) throw new Error('worker crashed')
+        return realStore.reconcile(settingsHash)
+      },
+    }
+    const settings = await openSettings(dir, undefined, { cipher, secrets: crashingStore })
+    await expectCode(
+      () =>
+        settings.update({
+          activeProvider: 'deepseek',
+          providers: {
+            deepseek: {
+              apiKey: 'sk-a-failed',
+              baseUrl: 'http://a.example/v1',
+              model: 'a-model',
+            },
+          },
+        }),
+      'STORAGE_ERROR',
+    )
+    const db = new Database(join(dir, 'sova.db'))
+    try {
+      expect(
+        db.prepare<unknown[], { count: number }>('SELECT COUNT(*) AS count FROM pending_secret_commits').get()!.count,
+      ).toBe(1)
+      db.prepare('UPDATE pending_secret_commits SET settings_hash = ? WHERE id = 1').run('mismatch-a')
+    } finally {
+      db.close()
+    }
+    broken = false
+    await expectCode(() => settings.update({ theme: 'dark' }), 'STORAGE_ERROR')
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+
+    armed = false
+    broken = true
+    await expectCode(
+      () =>
+        settings.update({
+          providers: {
+            'openai-compatible': {
+              apiKey: 'sk-b-recovered',
+              baseUrl: 'http://b.example/v1',
+              model: 'b-model',
+            },
+          },
+        }),
+      'STORAGE_ERROR',
+    )
+    expect((await diskState(dir)).pending).toHaveLength(1)
+
+    broken = false
+    await expectCode(() => settings.getActiveProviderAccess(), 'STORAGE_ERROR')
+    await settings.update({ activeProvider: 'openai-compatible' })
+    const access = await settings.getActiveProviderAccess()
+    expect(access).toMatchObject({
+      activeProvider: 'openai-compatible',
+      apiKey: 'sk-b-recovered',
+      config: {
+        baseUrl: 'http://b.example/v1',
+        model: 'b-model',
+        hasApiKey: true,
+      },
+    })
   })
 })

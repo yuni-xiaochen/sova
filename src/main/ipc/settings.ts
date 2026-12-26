@@ -219,6 +219,50 @@ export async function openSettings(
   let current: AppSettings
   let disk: DiskState
   let verifyDisk = false
+  const unconfirmedProviders = new Set<ModelProviderPresetId>()
+  let pendingCommitProviders = new Set<ModelProviderPresetId>()
+  const REMOTE_PROVIDER_IDS: ModelProviderPresetId[] = ['deepseek', 'openai-compatible']
+
+  function markRemoteUnconfirmed(providers: Iterable<ModelProviderPresetId>) {
+    for (const providerId of providers) {
+      if (providerId !== 'fake-agent') unconfirmedProviders.add(providerId)
+    }
+  }
+
+  function markAllRemoteUnconfirmed() {
+    for (const providerId of REMOTE_PROVIDER_IDS) unconfirmedProviders.add(providerId)
+  }
+
+  function markPendingOrAllUnconfirmed() {
+    if (pendingCommitProviders.size > 0) markRemoteUnconfirmed(pendingCommitProviders)
+    else markAllRemoteUnconfirmed()
+  }
+
+  function confirmRemoteProviders(providers: Iterable<ModelProviderPresetId>) {
+    for (const providerId of providers) unconfirmedProviders.delete(providerId)
+  }
+
+  async function pendingProvidersForReconcile(): Promise<Set<ModelProviderPresetId>> {
+    const affected = new Set<ModelProviderPresetId>()
+    if (typeof secrets.pendingCommitProviders === 'function') {
+      try {
+        for (const id of await secrets.pendingCommitProviders()) {
+          if (providerIds.includes(id as ModelProviderPresetId) && id !== 'fake-agent') {
+            affected.add(id as ModelProviderPresetId)
+          }
+        }
+      } catch {
+        // Fall back to the in-memory tracker when the store cannot report pending providers.
+      }
+    }
+    if (affected.size === 0) {
+      for (const providerId of pendingCommitProviders) {
+        if (providerId !== 'fake-agent') affected.add(providerId)
+      }
+    }
+    return affected
+  }
+
   try {
     const loaded = await load(file)
     current = loaded.settings
@@ -251,7 +295,6 @@ export async function openSettings(
       const reloaded = await load(file)
       publish(reloaded.settings)
       disk = reloaded.disk
-      if (disk.kind !== 'unreadable') verifyDisk = false
       return true
     } catch {
       // Still unreadable (EACCES/EIO): caller must not reconcile or mutate staging rows.
@@ -260,28 +303,64 @@ export async function openSettings(
     }
   }
 
-  async function reconcileCurrentDisk() {
-    const value = reconcileValue(disk)
-    if (value === undefined) return false
-    return secrets.reconcile(value)
+  type ReconcileOutcome = 'clean' | 'applied' | 'unconfirmed' | 'unavailable'
+
+  async function reconcileDiskHash(hash: string | null): Promise<ReconcileOutcome> {
+    let hadPending = false
+    try {
+      hadPending = await secrets.hasPendingCommit()
+    } catch {
+      markPendingOrAllUnconfirmed()
+      return 'unconfirmed'
+    }
+    const affected = hadPending ? await pendingProvidersForReconcile() : undefined
+    let reconciled = false
+    try {
+      reconciled = await secrets.reconcile(hash)
+    } catch {
+      if (affected && affected.size > 0) markRemoteUnconfirmed(affected)
+      else markPendingOrAllUnconfirmed()
+      return 'unconfirmed'
+    }
+    if (reconciled) {
+      if (affected && affected.size > 0) confirmRemoteProviders(affected)
+      else if (!hadPending && pendingCommitProviders.size > 0) {
+        confirmRemoteProviders(pendingCommitProviders)
+      }
+      pendingCommitProviders = new Set()
+      return 'applied'
+    }
+    if (hadPending) {
+      // A staged commit exists for a different settings hash and was discarded:
+      // its secret updates were never confirmed, so its providers stay fail-closed.
+      if (affected && affected.size > 0) markRemoteUnconfirmed(affected)
+      else markPendingOrAllUnconfirmed()
+      pendingCommitProviders = new Set()
+      return 'unconfirmed'
+    }
+    pendingCommitProviders = new Set()
+    return 'clean'
   }
 
-  async function prepareRead() {
+  async function reconcileCurrentDisk(): Promise<ReconcileOutcome> {
+    const value = reconcileValue(disk)
+    if (value === undefined) return 'unavailable'
+    return reconcileDiskHash(value)
+  }
+
+  async function prepareRead(): Promise<boolean> {
     if (disk.kind === 'unreadable' || verifyDisk) {
-      if (await recoverDisk(true)) await reconcileCurrentDisk()
-      return
+      if (!(await recoverDisk(true))) return false
+      verifyDisk = false
     }
-    await reconcileCurrentDisk()
+    const outcome = await reconcileCurrentDisk()
+    return outcome === 'clean' || outcome === 'applied'
   }
 
   if (disk.kind !== 'unreadable') {
     const value = reconcileValue(disk) ?? null
-    const initial = enqueue(() =>
-      Promise.resolve()
-        .then(() => secrets.reconcile(value))
-        .catch(() => false),
-    )
-    await Promise.race([initial.then(() => undefined, () => undefined), delay(400)])
+    const initial = enqueue(() => reconcileDiskHash(value))
+    await Promise.race([initial.then(() => undefined, () => undefined), delay(1500)])
   }
 
   let draining = false
@@ -329,8 +408,28 @@ export async function openSettings(
           if (!(await recoverDisk(true))) {
             throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read settings' })
           }
-          // Replay or discard a prior staged secret commit before any new write.
-          await reconcileCurrentDisk()
+          verifyDisk = false
+          // Never overwrite settings.json while a staged secret commit is unresolved or
+          // failed to reconcile: changing its hash would discard pending secret updates.
+          const reconcileOutcome = await reconcileCurrentDisk()
+          if (reconcileOutcome !== 'clean' && reconcileOutcome !== 'applied') {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Cannot reconcile pending API key update',
+            })
+          }
+          let pendingRemains = false
+          try {
+            pendingRemains = await secrets.hasPendingCommit()
+          } catch {
+            pendingRemains = true
+          }
+          if (pendingRemains) {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Cannot reconcile pending API key update',
+            })
+          }
           const beforeIds = new Set(await secrets.list())
           const next = merge(current, patch)
           const nextJson = JSON.stringify(next)
@@ -348,7 +447,13 @@ export async function openSettings(
           await writeFile(tmpFile, nextJson, 'utf8')
           try {
             await secrets.stageCommit(nextHash, commitId, ops)
+            pendingCommitProviders = new Set(
+              ops
+                .map((op) => op.providerId)
+                .filter((id): id is ModelProviderPresetId => id !== 'fake-agent'),
+            )
           } catch (error) {
+            pendingCommitProviders = new Set()
             await unlink(tmpFile).catch(() => {})
             throw error
           }
@@ -362,6 +467,7 @@ export async function openSettings(
             } catch {
               // A stale staging row is harmless; startup reconcile will discard it.
             }
+            pendingCommitProviders = new Set()
             throw error
           }
           disk = { kind: 'readable', hash: nextHash }
@@ -373,13 +479,21 @@ export async function openSettings(
             finalized = false
           }
           if (!finalized) {
+            // Fail closed immediately even if reconcile later throws or cannot confirm.
+            markRemoteUnconfirmed(pendingCommitProviders)
             try {
               finalized = await secrets.reconcile(nextHash)
             } catch {
               finalized = false
             }
           }
-          verifyDisk = !finalized
+          if (finalized) {
+            confirmRemoteProviders(pendingCommitProviders)
+            pendingCommitProviders = new Set()
+          } else {
+            markRemoteUnconfirmed(pendingCommitProviders)
+            verifyDisk = true
+          }
           if (!finalized) {
             throw new RequestError({
               code: 'STORAGE_ERROR',
@@ -420,7 +534,61 @@ export async function openSettings(
         }
       })
     },
+    /**
+     * Atomically snapshots the active provider route and its decrypted API key inside one
+     * serialized settings task, so a concurrent settings.update() can never pair a new
+     * gateway configuration with a credential stored for an older configuration.
+     */
+    getActiveProviderAccess(): Promise<ProviderAccessSnapshot> {
+      return enqueue(async () => {
+        try {
+          const consistent = await prepareRead()
+          const active = current.activeProvider
+          if (active !== 'fake-agent' && (!consistent || unconfirmedProviders.has(active))) {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Provider credentials are not verified',
+            })
+          }
+          const secretIds =
+            active === 'fake-agent' ? new Set<string>() : new Set(await secrets.list())
+          let apiKey: string | undefined
+          if (active !== 'fake-agent') {
+            const encrypted = await secrets.get(active)
+            if (encrypted) {
+              try {
+                apiKey = cipher.decryptString(Buffer.from(encrypted))
+              } catch {
+                throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot decrypt API key' })
+              }
+            }
+          }
+          const provider = current.providers[active]
+          const config: ModelProviderConfig = {
+            id: active,
+            label: provider.label,
+            baseUrl: provider.baseUrl,
+            model: provider.model,
+            hasApiKey: secretIds.has(active),
+          }
+          return {
+            activeProvider: active,
+            config,
+            ...(apiKey !== undefined ? { apiKey } : {}),
+          }
+        } catch (error) {
+          if (error instanceof RequestError) throw error
+          throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read provider access' })
+        }
+      })
+    },
   }
+}
+
+export interface ProviderAccessSnapshot {
+  activeProvider: ModelProviderPresetId
+  config: ModelProviderConfig
+  apiKey?: string
 }
 
 export type Settings = Awaited<ReturnType<typeof openSettings>>

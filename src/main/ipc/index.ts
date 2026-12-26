@@ -1,4 +1,5 @@
 import type { IpcMain, WebContents } from 'electron'
+import { type AgentHost, createAgentHost } from '../../agent-host/index.ts'
 import { IPC_INVOKE_CHANNELS, type IpcInvokeChannel } from '../../shared/ipc.ts'
 import type { StorageService } from '../storage/client.ts'
 import { createAgent } from './agent.ts'
@@ -13,10 +14,16 @@ export function registerIpc(
   contents: () => WebContents | undefined,
   storage: StorageService,
   choosePdfFile: () => Promise<string | null>,
+  agentHost?: AgentHost,
 ) {
   const requirePage = (anchor: Parameters<StorageService['requirePage']>[0]) =>
     storage.requirePage(anchor)
-  const { cancelDocumentTurns, ...agentHandlers } = createAgent(requirePage)
+  const host = agentHost ?? createAgentHost({ storage, settings })
+  const {
+    cancelDocumentTurns,
+    dispose: disposeAgent,
+    ...agentHandlers
+  } = createAgent(requirePage, host)
   const handlers: Handlers = {
     ...createStorageHandlers(storage, {
       choosePdfFile,
@@ -42,4 +49,10 @@ export function registerIpc(
     )
   }
   Object.values(IPC_INVOKE_CHANNELS).forEach(register)
+  return {
+    dispose() {
+      disposeAgent()
+      if (!agentHost) host.dispose()
+    },
+  }
 }

@@ -138,17 +138,20 @@ it('isolates the active turn, streams text and releases the subscription', async
   await renderShell()
   fireEvent.click(screen.getByText('我该如何阅读这一页？'))
   const turn = invoke.mock.calls.find(([channel]) => channel === 'agent.startTurn')?.[1]
-  expect(turn).toMatchObject({ sessionId: 'doc', role: 'tutor' })
-  const { turnId } = turn as { turnId: string }
+  expect(turn).toMatchObject({ role: 'tutor', documentId: 'doc' })
+  const { turnId, sessionId } = turn as { turnId: string; sessionId: string }
+  expect(sessionId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  )
   const listener = on.mock.calls.at(-1)![1]
   act(() => {
-    listener({ sessionId: 'doc', event: { type: 'delta.text', turnId: 'other', text: '忽略' } })
-    listener({ sessionId: 'doc', event: { type: 'delta.text', turnId, text: '示例回答' } })
+    listener({ sessionId, event: { type: 'delta.text', turnId: 'other', text: '忽略' } })
+    listener({ sessionId, event: { type: 'delta.text', turnId, text: '示例回答' } })
   })
   expect(screen.queryByText('忽略')).toBeNull()
-  expect(screen.getByText('示例回答')).toBeVisible()
+  expect(await screen.findByText('示例回答')).toBeVisible()
   fireEvent.click(screen.getByText('停止生成'))
-  expect(invoke).toHaveBeenCalledWith('agent.cancelTurn', { sessionId: 'doc', turnId })
+  expect(invoke).toHaveBeenCalledWith('agent.cancelTurn', { sessionId, turnId })
   cleanup()
   expect(unsubscribe).toHaveBeenCalledOnce()
 })
@@ -175,8 +178,12 @@ it('passes selection context to the tutor and navigates from streamed citations'
   const citation = { label: '另一处定义', anchor: { ...anchor, page: 6 } }
   act(() =>
     on.mock.calls.at(-1)![1]({
-      sessionId: 'doc',
-      event: { type: 'citation.added', turnId: (request as { turnId: string }).turnId, citation },
+      sessionId: (request as { sessionId: string }).sessionId,
+      event: {
+        type: 'citation.added',
+        turnId: (request as { turnId: string }).turnId,
+        citation,
+      },
     }),
   )
   fireEvent.click(screen.getByRole('button', { name: 'P.6' }))

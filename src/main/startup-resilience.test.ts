@@ -38,7 +38,7 @@ function settingsPayload(theme: 'dark' | 'light' = 'dark') {
   })
 }
 
-async function bootMain(options: { healthy?: boolean; failSettings?: boolean } = {}) {
+async function bootMain(options: { healthy?: boolean; failSettings?: boolean; settingsGate?: Promise<void>; onSettingsStart?: () => void } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sova-startup-'))
   directories.push(dir)
   await writeFile(join(dir, 'settings.json'), settingsPayload('dark'))
@@ -168,6 +168,8 @@ async function bootMain(options: { healthy?: boolean; failSettings?: boolean } =
     return {
       ...actual,
       openSettings: async (...args: Parameters<typeof actual.openSettings>) => {
+        options.onSettingsStart?.()
+        if (options.settingsGate) await options.settingsGate
         if (options.failSettings) throw new Error('settings init failed')
         const settings = await actual.openSettings(...args)
         capturedSettings = settings
@@ -279,6 +281,64 @@ describe('desktop startup resilience and quit draining', () => {
     const afterClosed = { preventDefault: vi.fn() }
     boot.app.emit('before-quit', afterClosed)
     expect(afterClosed.preventDefault).not.toHaveBeenCalled()
+    expect(boot.app.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the agent IPC entry and aborts validating turns during quit before storage closes', async () => {
+    const boot = await bootMain()
+    await boot.waitReady()
+    let release!: () => void
+    boot.storage.requirePage.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    )
+    const turn = {
+      sessionId: 'doc-1',
+      turnId: 'turn-1',
+      role: 'tutor',
+      prompt: '解释',
+      selection: { documentId: 'doc-1', page: 1, exactQuote: '原文' },
+    }
+    const starting = boot.raw('agent.startTurn', turn)
+    await vi.waitFor(() => expect(boot.storage.requirePage).toHaveBeenCalledOnce())
+    const event = { preventDefault: vi.fn() }
+    boot.app.emit('before-quit', event)
+    await vi.waitFor(() => expect(boot.app.quit).toHaveBeenCalledTimes(1))
+    expect(boot.order).toEqual(['close'])
+    release()
+    expect(await starting).toEqual({
+      ok: true,
+      data: { sessionId: turn.sessionId, turnId: turn.turnId },
+    })
+    expect(boot.windows[0]!.webContents.send).not.toHaveBeenCalled()
+    expect(await boot.raw('agent.startTurn', turn)).toMatchObject({
+      ok: false,
+      error: { code: 'CANCELLED' },
+    })
+  })
+
+  it('aborts startup without creating windows or IPC when quit happens during settings init', async () => {
+    let release!: () => void
+    const settingsGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
+    const boot = await bootMain({
+      settingsGate,
+      onSettingsStart: () => markStarted(),
+    })
+    await started
+    boot.app.emit('before-quit', { preventDefault: vi.fn() })
+    await vi.waitFor(() => expect(boot.app.quit).toHaveBeenCalledTimes(1))
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(boot.windows).toHaveLength(0)
+    expect(boot.handlers.size).toBe(0)
     expect(boot.app.quit).toHaveBeenCalledTimes(1)
   })
 
