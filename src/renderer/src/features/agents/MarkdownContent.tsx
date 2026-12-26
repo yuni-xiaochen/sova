@@ -1,6 +1,6 @@
 import { createMathPlugin } from '@streamdown/math'
 import type { ComponentProps } from 'react'
-import { Streamdown, type Components } from 'streamdown'
+import { Streamdown, defaultRemarkPlugins, type Components } from 'streamdown'
 import 'katex/dist/katex.min.css'
 import 'streamdown/styles.css'
 
@@ -61,9 +61,18 @@ export function displayMathRemarkPlugin() {
     const isWhitespaceText = (node: MarkdownAstNode) =>
       node.type === 'text' && typeof node.value === 'string' && node.value.trim() === ''
 
-    const splitLines = (children: MarkdownAstNode[]): MarkdownAstNode[][] => {
-      const lines: MarkdownAstNode[][] = [[]]
+    interface MarkdownLine {
+      nodes: MarkdownAstNode[]
+      hardBreakBefore: boolean
+    }
+
+    const splitLines = (children: MarkdownAstNode[]): MarkdownLine[] => {
+      const lines: MarkdownLine[] = [{ nodes: [], hardBreakBefore: false }]
       for (const child of children) {
+        if (child.type === 'break') {
+          lines.push({ nodes: [], hardBreakBefore: true })
+          continue
+        }
         if (
           child.type === 'text' &&
           typeof child.value === 'string' &&
@@ -71,19 +80,21 @@ export function displayMathRemarkPlugin() {
         ) {
           const parts = child.value.split('\n')
           for (let index = 0; index < parts.length; index++) {
-            if (index > 0) lines.push([])
+            if (index > 0) lines.push({ nodes: [], hardBreakBefore: false })
             const part = parts[index]!
-            if (part.length > 0) lines[lines.length - 1]!.push({ type: 'text', value: part })
+            if (part.length > 0) {
+              lines[lines.length - 1]!.nodes.push({ type: 'text', value: part })
+            }
           }
         } else {
-          lines[lines.length - 1]!.push(child)
+          lines[lines.length - 1]!.nodes.push(child)
         }
       }
       return lines
     }
 
-    const mathForLine = (line: MarkdownAstNode[]): MarkdownAstNode | undefined => {
-      const significant = line.filter((part) => !isWhitespaceText(part))
+    const mathForLine = (line: MarkdownLine): MarkdownAstNode | undefined => {
+      const significant = line.nodes.filter((part) => !isWhitespaceText(part))
       const inline = significant[0]
       if (
         significant.length !== 1 ||
@@ -97,16 +108,22 @@ export function displayMathRemarkPlugin() {
       return createDisplayMathNode(inline.value.trim())
     }
 
-    const paragraphFromLines = (lines: MarkdownAstNode[][]): MarkdownAstNode | undefined => {
+    const paragraphFromLines = (lines: MarkdownLine[]): MarkdownAstNode | undefined => {
       let start = 0
       let end = lines.length
-      while (start < end && lines[start]!.every(isWhitespaceText)) start++
-      while (end > start && lines[end - 1]!.every(isWhitespaceText)) end--
+      while (start < end && lines[start]!.nodes.every(isWhitespaceText)) start++
+      while (end > start && lines[end - 1]!.nodes.every(isWhitespaceText)) end--
       if (start >= end) return undefined
       const children: MarkdownAstNode[] = []
       for (let index = start; index < end; index++) {
-        if (index > start) children.push({ type: 'text', value: '\n' })
-        children.push(...lines[index]!)
+        if (index > start) {
+          children.push(
+            lines[index]!.hardBreakBefore
+              ? { type: 'break' }
+              : { type: 'text', value: '\n' },
+          )
+        }
+        children.push(...lines[index]!.nodes)
       }
       return { type: 'paragraph', children }
     }
@@ -116,7 +133,7 @@ export function displayMathRemarkPlugin() {
       const lines = splitLines(paragraph.children)
       if (!lines.some((line) => mathForLine(line) !== undefined)) return [paragraph]
       const replacement: MarkdownAstNode[] = []
-      let buffer: MarkdownAstNode[][] = []
+      let buffer: MarkdownLine[] = []
       const flushBuffer = () => {
         const block = paragraphFromLines(buffer)
         if (block) replacement.push(block)
@@ -156,7 +173,7 @@ export function displayMathRemarkPlugin() {
   }
 }
 
-const REMARK_PLUGINS = [displayMathRemarkPlugin]
+const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), displayMathRemarkPlugin]
 
 function SafeImage({ src, alt, title }: ComponentProps<'img'>) {
   const url = typeof src === 'string' ? src : undefined

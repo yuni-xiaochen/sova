@@ -74,6 +74,7 @@ if (typeof dbPath !== 'string' || !dbPath) {
       abortPendingSecretCommit: async (commitId) =>
         repository.abortPendingSecretCommit(commitId),
       hasPendingSecretCommit: async () => repository.hasPendingSecretCommit(),
+      pendingSecretCommitProviders: async () => repository.pendingSecretCommitProviders(),
       finalizePendingSecretCommit: async (settingsHash) =>
         repository.finalizePendingSecretCommit(settingsHash),
       reconcilePendingSecrets: async (settingsHash) =>

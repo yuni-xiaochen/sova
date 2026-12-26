@@ -21,6 +21,8 @@ export interface ProviderSecretStore {
   /** Remove an uncommitted staging row identified by commitId without applying it. */
   abortCommit(commitId: string): Promise<void>
   hasPendingCommit(): Promise<boolean>
+  /** Provider ids touched by the staged commit, when the store can expose them. */
+  pendingCommitProviders?(): Promise<string[]>
   /** Atomically apply staged operations matching settingsHash and clear the staging row. */
   finalizeCommit(settingsHash: string): Promise<boolean>
   /** Apply a matching staged commit, or discard a stale one, based on the actual disk hash. */
@@ -54,7 +56,8 @@ export function createStorageSecretStore(
     | 'hasPendingSecretCommit'
     | 'finalizePendingSecretCommit'
     | 'reconcilePendingSecrets'
-  >,
+  > &
+    Partial<Pick<import('./client.ts').StorageService, 'pendingSecretCommitProviders'>>,
 ): ProviderSecretStore {
   return {
     list: () => storage.listProviderSecrets(),
@@ -70,6 +73,10 @@ export function createStorageSecretStore(
       ),
     abortCommit: (commitId) => storage.abortPendingSecretCommit(commitId),
     hasPendingCommit: () => storage.hasPendingSecretCommit(),
+    pendingCommitProviders: () =>
+      typeof storage.pendingSecretCommitProviders === 'function'
+        ? storage.pendingSecretCommitProviders()
+        : Promise.resolve([]),
     finalizeCommit: (settingsHash) => storage.finalizePendingSecretCommit(settingsHash),
     reconcile: (settingsHash) => storage.reconcilePendingSecrets(settingsHash),
   }

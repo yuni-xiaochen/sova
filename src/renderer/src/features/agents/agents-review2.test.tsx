@@ -572,6 +572,41 @@ describe('Display math AST normalization', () => {
     )
     expect(container.querySelector('.katex')).toBeNull()
   })
+
+  it('renders GFM tables with the default Streamdown remark plugins', async () => {
+    const { container } = render(
+      <MarkdownContent text={'| 概念 | 公式 |\n| --- | --- |\n| 梯度 | y = kx |\n| 学习率 | eta |'} />,
+    )
+    await waitFor(() => expect(container.querySelector('table')).not.toBeNull())
+    const cells = [...container.querySelectorAll('table th, table td')].map((cell) =>
+      cell.textContent?.trim(),
+    )
+    expect(cells).toContain('概念')
+    expect(cells).toContain('梯度')
+    expect(cells).toContain('y = kx')
+    expect(cells).toContain('学习率')
+  })
+
+  it('promotes standalone display math adjacent to hard line breaks while keeping br', async () => {
+    const before = render(<MarkdownContent text={'a  \n$$x^2$$\nb'} />)
+    await waitFor(() => expect(before.container.querySelector('.katex-display')).not.toBeNull())
+    expect(before.container.querySelectorAll('.katex-display')).toHaveLength(1)
+    expect(before.container.textContent).toContain('a')
+    expect(before.container.textContent).toContain('b')
+    cleanup()
+
+    const after = render(<MarkdownContent text={'$$x^2$$  \nb'} />)
+    await waitFor(() => expect(after.container.querySelector('.katex-display')).not.toBeNull())
+    expect(after.container.querySelectorAll('.katex-display')).toHaveLength(1)
+    expect(after.container.textContent).toContain('b')
+    cleanup()
+
+    const preserved = render(<MarkdownContent text={'第一行  \n第二行\n$$y^2$$\n第三行'} />)
+    await waitFor(() => expect(preserved.container.querySelector('.katex-display')).not.toBeNull())
+    expect(preserved.container.querySelectorAll('.katex-display')).toHaveLength(1)
+    expect(preserved.container.querySelector('br')).not.toBeNull()
+    expect(preserved.container.textContent).toContain('第三行')
+  })
 })
 
 describe('CardDraftCard geometry guard', () => {

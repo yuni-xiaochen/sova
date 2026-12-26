@@ -62,6 +62,7 @@ export interface StorageRpcApi {
   stageSecretCommit(settingsHash: string, commitId: string, ops: SecretCommitOp[]): Promise<void>
   abortPendingSecretCommit(commitId: string): Promise<void>
   hasPendingSecretCommit(): Promise<boolean>
+  pendingSecretCommitProviders(): Promise<string[]>
   finalizePendingSecretCommit(settingsHash: string): Promise<boolean>
   reconcilePendingSecrets(settingsHash: string | null): Promise<boolean>
 }

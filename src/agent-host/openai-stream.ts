@@ -113,7 +113,6 @@ function observeSseStream(
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let lineBuffer = ''
-  let rawEvent = ''
   let dataLines: string[] = []
   let failed = false
   let done = false
@@ -134,44 +133,37 @@ function observeSseStream(
       const processLine = (line: string): void => {
         if (line === '') {
           // Event boundary: validate before anything is handed to the OpenAI SDK.
-          if (rawEvent.length === 0 && dataLines.length === 0) return
-          if (dataLines.length > 0) {
-            const payload = dataLines.join('\n').trim()
-            if (payload) {
-              if (payload === '[DONE]') {
-                state.sawDone = true
-              } else {
-                let parsed: unknown
-                try {
-                  parsed = JSON.parse(payload)
-                } catch {
-                  fail()
-                  return
-                }
-                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                  fail()
-                  return
-                }
-                if (!inspectChunk(parsed, state)) {
-                  fail()
-                  return
-                }
-              }
-            }
-          }
-          const bytes = encoder.encode(rawEvent + '\n')
-          rawEvent = ''
+          if (dataLines.length === 0) return
+          const payload = dataLines.join('\n')
           dataLines = []
-          if (bytes.length > 0) {
-            controller.enqueue(bytes)
-            enqueued = true
+          if (payload.length === 0) return
+          let frame: string
+          if (payload === '[DONE]') {
+            state.sawDone = true
+            frame = 'data: [DONE]\n\n'
+          } else {
+            let parsed: unknown
+            try {
+              parsed = JSON.parse(payload)
+            } catch {
+              fail()
+              return
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              fail()
+              return
+            }
+            if (!inspectChunk(parsed, state)) {
+              fail()
+              return
+            }
+            frame = `data: ${JSON.stringify(parsed)}\n\n`
           }
+          controller.enqueue(encoder.encode(frame))
+          enqueued = true
           return
         }
-        if (line.startsWith(':')) {
-          rawEvent += line + '\n'
-          return
-        }
+        if (line.startsWith(':')) return
         const colon = line.indexOf(':')
         const field = colon === -1 ? line : line.slice(0, colon)
         let value = colon === -1 ? '' : line.slice(colon + 1)
@@ -180,7 +172,6 @@ function observeSseStream(
           fail()
           return
         }
-        rawEvent += line + '\n'
         if (field === 'data') dataLines.push(value)
       }
 
@@ -364,8 +355,9 @@ export function createVerifiedStreamFn(
     const originalFetch = globalThis.fetch.bind(globalThis)
     const verifiedFetch: typeof fetch = async (input, init) => {
       const response = await originalFetch(input, init)
-      const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
-      if (response.ok && contentType.includes('text/event-stream') && response.body) {
+      // Observe every successful response body: a 200 JSON/truncated SSE payload must
+      // not bypass validation and reach the SDK's JSON parser (which logs raw frames).
+      if (response.ok && response.body) {
         const current: SseVerificationState = {
           sawDone: false,
           sawFinishReason: false,

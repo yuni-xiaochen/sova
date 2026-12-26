@@ -1,129 +1,23 @@
-import { createServer, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStreamEvent, AgentTurnRequest } from '../shared/agent.ts'
+import type { AgentStreamEvent } from '../shared/agent.ts'
 import { PiAgentProvider } from './pi-provider.ts'
-import type { AgentToolStorage } from './tools.ts'
-
-const servers: Array<() => Promise<void>> = []
+import {
+  chunk,
+  closeMockServers,
+  collect,
+  emptyStorage,
+  sendSse,
+  startMockServer,
+  startSse,
+  turnOptions,
+  turnRequest,
+  writeChunk,
+} from './sse-test-helpers.ts'
 
 afterEach(async () => {
   vi.restoreAllMocks()
-  for (const close of servers.splice(0)) await close()
+  await closeMockServers()
 })
-
-interface CapturedRequest {
-  body: {
-    messages: Array<{ role: string; content?: unknown; tool_calls?: unknown[]; tool_call_id?: string }>
-  }
-}
-
-type Handler = (
-  request: CapturedRequest,
-  response: ServerResponse,
-  index: number,
-) => void | Promise<void>
-
-async function startMockServer(handler: Handler) {
-  const requests: CapturedRequest[] = []
-  const server = createServer((req, res) => {
-    if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions')) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    let raw = ''
-    req.setEncoding('utf8')
-    req.on('data', (chunk: string) => {
-      raw += chunk
-    })
-    req.on('end', () => {
-      const captured: CapturedRequest = { body: JSON.parse(raw) }
-      requests.push(captured)
-      Promise.resolve()
-        .then(() => handler(captured, res, requests.length - 1))
-        .catch(() => {
-          try {
-            res.end()
-          } catch {}
-        })
-    })
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
-  const close = () =>
-    new Promise<void>((resolve) => {
-      server.closeAllConnections()
-      server.close(() => resolve())
-    })
-  servers.push(close)
-  return { url: `http://127.0.0.1:${port}/v1`, requests }
-}
-
-function chunk(delta: Record<string, unknown>, finishReason: string | null = null) {
-  return {
-    id: 'chatcmpl-guard',
-    object: 'chat.completion.chunk',
-    created: 1_700_000_000,
-    model: 'mock-model',
-    choices: [{ index: 0, delta, finish_reason: finishReason }],
-  }
-}
-
-function startSse(response: ServerResponse) {
-  response.writeHead(200, {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    Connection: 'keep-alive',
-  })
-}
-
-function writeChunk(response: ServerResponse, value: unknown) {
-  response.write(`data: ${JSON.stringify(value)}\n\n`)
-}
-
-function sendSse(response: ServerResponse, chunks: unknown[], done = true) {
-  startSse(response)
-  for (const item of chunks) writeChunk(response, item)
-  if (done) {
-    response.write('data: [DONE]\n\n')
-    response.end()
-  }
-}
-
-const emptyStorage: AgentToolStorage = {
-  async getDocumentFile() {
-    return null
-  },
-  async listDocuments() {
-    return []
-  },
-  async searchCards() {
-    return []
-  },
-}
-
-const turnOptions = (baseUrl: string, apiKey?: string) => ({
-  providerId: 'openai-compatible' as const,
-  config: { label: 'Mock', baseUrl, model: 'mock-model' },
-  ...(apiKey !== undefined ? { apiKey } : {}),
-})
-
-function turnRequest(overrides: Partial<AgentTurnRequest> = {}): AgentTurnRequest {
-  return {
-    sessionId: 'session-guard',
-    turnId: 'turn-1',
-    role: 'tutor',
-    prompt: '请回答',
-    ...overrides,
-  }
-}
-
-async function collect(stream: AsyncIterable<AgentStreamEvent>) {
-  const events: AgentStreamEvent[] = []
-  for await (const event of stream) events.push(event)
-  return events
-}
 
 describe('OpenAI-compatible transport termination verification', () => {
   it('fails empty and truncated SSE streams as PROVIDER_ERROR without polluting history', async () => {
@@ -474,6 +368,45 @@ describe('OpenAI-compatible transport termination verification', () => {
     })
     expect(output).not.toContain(secret)
     expect(output).not.toContain('chatcmpl-bad')
+  }, 20_000)
+
+  it('rejects NBSP/BOM JSON prefixes and non-SSE 200 streams without leaking raw frames', async () => {
+    const secret = 'sk-strict-raw-secret'
+    const payload = chunk({ role: 'assistant', content: `合成密钥 ${secret}` })
+    const server = await startMockServer((_request, response, index) => {
+      if (index < 2) {
+        const prefix = String.fromCharCode(index === 0 ? 0x00a0 : 0xfeff)
+        startSse(response)
+        response.write(`data: ${prefix}${JSON.stringify(payload)}\n\n`)
+        response.end()
+        return
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.write(
+        `data: {"id":"chatcmpl-json-secret","choices":[{"delta":{"content":"${secret}`,
+      )
+      response.end()
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const provider = new PiAgentProvider({ storage: emptyStorage })
+    for (let index = 0; index < 3; index++) {
+      const events = await collect(
+        provider.streamTurn(
+          turnRequest({ sessionId: `strict-frame-${index}`, turnId: `strict-frame-${index}` }),
+          undefined,
+          turnOptions(server.url, 'sk-guard-key'),
+        ),
+      )
+      expect(events.at(-1)).toMatchObject({ type: 'turn.error', code: 'PROVIDER_ERROR' })
+      expect(events.some((event) => event.type === 'turn.completed')).toBe(false)
+      expect(JSON.stringify(events)).not.toContain(secret)
+    }
+    expect(consoleError).not.toHaveBeenCalled()
+    expect(consoleWarn).not.toHaveBeenCalled()
+    const output = JSON.stringify([...consoleError.mock.calls, ...consoleWarn.mock.calls])
+    expect(output).not.toContain(secret)
+    expect(output).not.toContain('chatcmpl-json-secret')
   }, 20_000)
 })
 

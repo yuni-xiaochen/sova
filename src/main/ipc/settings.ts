@@ -238,12 +238,29 @@ export async function openSettings(
     else markAllRemoteUnconfirmed()
   }
 
-  function confirmRemoteProviders(providers?: Iterable<ModelProviderPresetId>) {
-    if (!providers) {
-      unconfirmedProviders.clear()
-      return
-    }
+  function confirmRemoteProviders(providers: Iterable<ModelProviderPresetId>) {
     for (const providerId of providers) unconfirmedProviders.delete(providerId)
+  }
+
+  async function pendingProvidersForReconcile(): Promise<Set<ModelProviderPresetId>> {
+    const affected = new Set<ModelProviderPresetId>()
+    if (typeof secrets.pendingCommitProviders === 'function') {
+      try {
+        for (const id of await secrets.pendingCommitProviders()) {
+          if (providerIds.includes(id as ModelProviderPresetId) && id !== 'fake-agent') {
+            affected.add(id as ModelProviderPresetId)
+          }
+        }
+      } catch {
+        // Fall back to the in-memory tracker when the store cannot report pending providers.
+      }
+    }
+    if (affected.size === 0) {
+      for (const providerId of pendingCommitProviders) {
+        if (providerId !== 'fake-agent') affected.add(providerId)
+      }
+    }
+    return affected
   }
 
   try {
@@ -296,25 +313,32 @@ export async function openSettings(
       markPendingOrAllUnconfirmed()
       return 'unconfirmed'
     }
+    const affected = hadPending ? await pendingProvidersForReconcile() : undefined
     let reconciled = false
     try {
       reconciled = await secrets.reconcile(hash)
     } catch {
-      markPendingOrAllUnconfirmed()
+      if (affected && affected.size > 0) markRemoteUnconfirmed(affected)
+      else markPendingOrAllUnconfirmed()
       return 'unconfirmed'
     }
     if (reconciled) {
-      confirmRemoteProviders()
+      if (affected && affected.size > 0) confirmRemoteProviders(affected)
+      else if (!hadPending && pendingCommitProviders.size > 0) {
+        confirmRemoteProviders(pendingCommitProviders)
+      }
       pendingCommitProviders = new Set()
       return 'applied'
     }
     if (hadPending) {
       // A staged commit exists for a different settings hash and was discarded:
-      // its secret updates were never confirmed, so remote credentials stay fail-closed.
-      markPendingOrAllUnconfirmed()
+      // its secret updates were never confirmed, so its providers stay fail-closed.
+      if (affected && affected.size > 0) markRemoteUnconfirmed(affected)
+      else markPendingOrAllUnconfirmed()
       pendingCommitProviders = new Set()
       return 'unconfirmed'
     }
+    pendingCommitProviders = new Set()
     return 'clean'
   }
 
@@ -330,9 +354,7 @@ export async function openSettings(
       verifyDisk = false
     }
     const outcome = await reconcileCurrentDisk()
-    if (outcome === 'applied') return true
-    if (outcome === 'unconfirmed' || outcome === 'unavailable') return false
-    return unconfirmedProviders.size === 0
+    return outcome === 'clean' || outcome === 'applied'
   }
 
   if (disk.kind !== 'unreadable') {
@@ -387,8 +409,27 @@ export async function openSettings(
             throw new RequestError({ code: 'STORAGE_ERROR', message: 'Cannot read settings' })
           }
           verifyDisk = false
-          // Replay or discard a prior staged secret commit before any new write.
-          await reconcileCurrentDisk()
+          // Never overwrite settings.json while a staged secret commit is unresolved or
+          // failed to reconcile: changing its hash would discard pending secret updates.
+          const reconcileOutcome = await reconcileCurrentDisk()
+          if (reconcileOutcome !== 'clean' && reconcileOutcome !== 'applied') {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Cannot reconcile pending API key update',
+            })
+          }
+          let pendingRemains = false
+          try {
+            pendingRemains = await secrets.hasPendingCommit()
+          } catch {
+            pendingRemains = true
+          }
+          if (pendingRemains) {
+            throw new RequestError({
+              code: 'STORAGE_ERROR',
+              message: 'Cannot reconcile pending API key update',
+            })
+          }
           const beforeIds = new Set(await secrets.list())
           const next = merge(current, patch)
           const nextJson = JSON.stringify(next)
@@ -448,11 +489,11 @@ export async function openSettings(
           }
           if (finalized) {
             confirmRemoteProviders(pendingCommitProviders)
+            pendingCommitProviders = new Set()
           } else {
             markRemoteUnconfirmed(pendingCommitProviders)
             verifyDisk = true
           }
-          pendingCommitProviders = new Set()
           if (!finalized) {
             throw new RequestError({
               code: 'STORAGE_ERROR',
@@ -503,16 +544,7 @@ export async function openSettings(
         try {
           const consistent = await prepareRead()
           const active = current.activeProvider
-          if (
-            !consistent &&
-            active !== 'fake-agent'
-          ) {
-            throw new RequestError({
-              code: 'STORAGE_ERROR',
-              message: 'Provider credentials are not verified',
-            })
-          }
-          if (active !== 'fake-agent' && unconfirmedProviders.has(active)) {
+          if (active !== 'fake-agent' && (!consistent || unconfirmedProviders.has(active))) {
             throw new RequestError({
               code: 'STORAGE_ERROR',
               message: 'Provider credentials are not verified',

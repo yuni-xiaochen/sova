@@ -265,6 +265,7 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
       call('stageSecretCommit', settingsHash, commitId, ops),
     abortPendingSecretCommit: (commitId) => call('abortPendingSecretCommit', commitId),
     hasPendingSecretCommit: () => call('hasPendingSecretCommit'),
+    pendingSecretCommitProviders: () => call('pendingSecretCommitProviders'),
     finalizePendingSecretCommit: (settingsHash) => call('finalizePendingSecretCommit', settingsHash),
     reconcilePendingSecrets: (settingsHash) => call('reconcilePendingSecrets', settingsHash),
     close,
