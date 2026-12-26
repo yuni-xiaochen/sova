@@ -1,16 +1,21 @@
-import { Send, Square } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { ArrowUp, Square } from 'lucide-react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 
 interface AgentComposerProps {
+  initialValue?: string
+  onDraft?: (value: string) => void
+  children?: ReactNode
   running: boolean
   disabled?: boolean
   onSend: (text: string) => void
   onStop: () => void
 }
 
-export function AgentComposer({ running, disabled, onSend, onStop }: AgentComposerProps) {
-  const [value, setValue] = useState('')
+export function AgentComposer({
+  running, disabled, onSend, onStop, children, initialValue = '', onDraft,
+}: AgentComposerProps) {
+  const [value, setValue] = useState(initialValue)
   const composing = useRef(false)
   const interrupted = useRef(false)
 
@@ -25,6 +30,7 @@ export function AgentComposer({ running, disabled, onSend, onStop }: AgentCompos
     const text = value.trim()
     if (!text || running || disabled) return
     setValue('')
+    onDraft?.('')
     onSend(text)
   }
 
@@ -39,13 +45,15 @@ export function AgentComposer({ running, disabled, onSend, onStop }: AgentCompos
       <textarea
         className="agent-input"
         aria-label="向智能体提问"
-        placeholder={running ? '正在生成，可随时停止…' : '输入问题，Enter 发送，Shift+Enter 换行'}
+        placeholder={running ? '正在生成，可随时停止…' : '输入你的问题…'}
+        title="Enter 发送，Shift + Enter 换行"
         rows={2}
         value={value}
         disabled={disabled}
         onChange={(event) => {
           interrupted.current = false
           setValue(event.target.value)
+          onDraft?.(event.target.value)
         }}
         onFocus={() => {
           interrupted.current = false
@@ -71,25 +79,29 @@ export function AgentComposer({ running, disabled, onSend, onStop }: AgentCompos
           submit()
         }}
       />
-      {running ? (
-        <Button type="button" className="agent-send agent-stop" onClick={onStop}>
-          <Square />
-          <span>停止生成</span>
-        </Button>
-      ) : (
-        <Button
-          type="submit"
-          className="agent-send primary"
-          disabled={disabled || !value.trim()}
-          onMouseDown={(event) => {
-            // Keep textarea focus (and active IME composition) when clicking send mid-composition.
-            if (composing.current) event.preventDefault()
-          }}
-        >
-          <Send />
-          <span>发送</span>
-        </Button>
-      )}
+      <div className="composer-actions">
+        {children}
+        {running ? (
+          <Button type="button" className="agent-send agent-stop" onClick={onStop}>
+            <Square />
+            <span>停止生成</span>
+          </Button>
+        ) : (
+          <Button
+            type="submit"
+            className="agent-send primary"
+            title="发送 (Enter)"
+            aria-label="发送"
+            disabled={disabled || !value.trim()}
+            onMouseDown={(event) => {
+              // Keep textarea focus (and active IME composition) when clicking send mid-composition.
+              if (composing.current) event.preventDefault()
+            }}
+          >
+            <ArrowUp />
+          </Button>
+        )}
+      </div>
     </form>
   )
 }

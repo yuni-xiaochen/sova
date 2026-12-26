@@ -24,6 +24,9 @@ function applySelection(
   clearMessages = true,
 ) {
   useShell.setState((state) => ({
+    view: 'reader',
+    area: undefined,
+    day: undefined,
     spaceId,
     documentId,
     pendingJump: undefined,
@@ -157,6 +160,9 @@ export async function createSpace(input: {
     return true
   }
   useShell.setState((current) => ({
+    view: 'reader',
+    area: undefined,
+    day: undefined,
     spaces: [...current.spaces, space],
     spaceId: space.id,
     documentId: undefined,
@@ -270,11 +276,16 @@ export async function importPdf(spaceId: string): Promise<void> {
         : '该 PDF 已存在'
       : `已导入「${document.title}」`
     const notice: LibraryNotice = {
-      message: canAutoSelect ? `${base}，已为你定位到文档` : base,
-      ...(targetExists ? { locate: { spaceId: document.spaceId, documentId: document.id } } : {}),
+      message: canAutoSelect && !duplicated ? 'PDF 已导入' : base,
+      ...(targetExists && !canAutoSelect
+        ? { locate: { spaceId: document.spaceId, documentId: document.id } }
+        : {}),
     }
     if (canAutoSelect) {
       useShell.setState((current) => ({
+        view: 'reader',
+        area: undefined,
+        day: undefined,
         documents,
         spaceId: document.spaceId,
         documentId: document.id,

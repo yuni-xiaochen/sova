@@ -1,4 +1,7 @@
-import { AlertCircle, Brain, Check, ChevronDown, Loader2, Trash2, X } from 'lucide-react'
+import {
+  AlertCircle, ArrowUpRight, BookOpen, Brain, Check, ChevronDown, Compass,
+  Lightbulb, ListTree, Loader2, Sigma, Sparkles, Trash2, X,
+} from 'lucide-react'
 import { memo, useCallback, useEffect, useRef } from 'react'
 import type {
   AgentRoleId,
@@ -35,7 +38,17 @@ const ACTION_PROMPTS: Record<SelectionAction, string> = {
   'add-vocab': '加入生词本',
 }
 
-const SUGGESTIONS = ['我该如何阅读这一页？', '帮我总结本页的核心概念', '推导本页的关键公式']
+const PAGE_PROMPTS = [
+  [BookOpen, '我该如何阅读这一页？'],
+  [ListTree, '帮我总结本页的核心概念'],
+  [Sigma, '推导本页的关键公式'],
+] as const
+
+const GENERAL_PROMPTS = [
+  [BookOpen, '如何快速读懂一篇论文？'],
+  [Compass, '怎么准备第一份实习简历？'],
+  [Lightbulb, '如何安排考证和课程复习？'],
+] as const
 
 const TOOL_LABELS: Record<string, string> = {
   read_document_context: '读取原文上下文',
@@ -136,7 +149,8 @@ const MessageView = memo(function MessageView({
     <article className="agent-message agent-message-assistant" data-role={message.roleId}>
       {message.roleId && (
         <div className="agent-message-meta">
-          <span className="badge">{roleName(message.roleId)}</span>
+          <Owl avatar />
+          <span>{roleName(message.roleId)}</span>
         </div>
       )}
       {message.thinking && (
@@ -231,13 +245,14 @@ const MessageRow = memo(function MessageRow({
   )
 })
 
-export function AgentChatPanel() {
-  const doc = useShell(selectedDocument)
+export function AgentChatPanel({ global = false }: { global?: boolean }) {
+  const doc = useShell((s) => global ? undefined : selectedDocument(s))
   const livePage = useShell((state) => state.livePage)
   const documentId = doc?.id
   const currentPage =
     documentId && livePage?.documentId === documentId ? livePage.page : doc?.lastReadPage
   const sessionKey = documentId ?? 'global'
+  const drafts = useRef(new Map<string, string>())
   const session = useAgentStore((state) => state.sessions[sessionKey] ?? EMPTY_SESSION)
   const provider = useAgentStore((state) => state.provider)
   const pendingSelection = useShell((state) => state.pendingSelectionAction)
@@ -295,6 +310,7 @@ export function AgentChatPanel() {
   }, [session.messages, session.running, virtual.virtualized, virtual.containerRef])
 
   const messageCount = session.messages.length
+  const prompts = doc ? PAGE_PROMPTS : GENERAL_PROMPTS
 
   const saveCard = useCallback(
     (messageId: string, cardId: string) => {
@@ -323,35 +339,24 @@ export function AgentChatPanel() {
               type="button"
               className="control agent-role"
               aria-pressed={session.role === role.id}
-              title={`${role.id} · ${role.hint}`}
+              title={role.hint}
               onClick={() => useAgentStore.getState().setRole(sessionKey, role.id)}
             >
               {role.name}
             </button>
           ))}
         </div>
-        <div className="agent-header-actions">
-          <Button
-            type="button"
-            className="agent-provider"
-            title="打开模型设置"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <span className="agent-provider-dot" aria-hidden="true" data-running={session.running} />
-            <span className="truncate">{provider.name}</span>
-            <ChevronDown />
-          </Button>
+        {(messageCount > 0 || session.running) && (
           <Button
             type="button"
             className="icon-button p-0"
             aria-label="清空会话"
             title="清空会话"
-            disabled={messageCount === 0 && !session.running}
             onClick={() => void useAgentStore.getState().clearSession(sessionKey)}
           >
             <Trash2 />
           </Button>
-        </div>
+        )}
       </header>
 
       {session.notice && <p role="alert">{session.notice}</p>}
@@ -359,19 +364,21 @@ export function AgentChatPanel() {
       <div className="agent-messages" ref={virtual.containerRef} aria-live="polite">
         {messageCount === 0 && !session.running ? (
           <div className="agent-empty">
-            <Owl />
-            <p className="text-secondary">
-              选择角色后直接提问，或点击下面的快捷问题开始伴读。
+            <h2><Sparkles />{doc ? '一起读懂这一页' : '今天想学点什么？'}</h2>
+            <p>
+              {doc ? '选中原文提问，或从下面的问题开始。' : '聊聊课程、研究或实习计划。'}
             </p>
             <div className="agent-suggestions">
-              {SUGGESTIONS.map((prompt) => (
+              {prompts.map(([Icon, prompt]) => (
                 <Button
                   key={prompt}
                   type="button"
-                  className="demo agent-suggestion"
+                  className="agent-suggestion"
                   onClick={() => sendPrompt(prompt)}
                 >
-                  {prompt}
+                  <Icon />
+                  <span>{prompt}</span>
+                  <ArrowUpRight />
                 </Button>
               ))}
             </div>
@@ -411,10 +418,27 @@ export function AgentChatPanel() {
       </div>
 
       <AgentComposer
+        key={sessionKey}
+        initialValue={drafts.current.get(sessionKey)}
+        onDraft={(value) => {
+          if (value) drafts.current.set(sessionKey, value)
+          else drafts.current.delete(sessionKey)
+        }}
         running={session.running}
         onSend={sendPrompt}
         onStop={() => void useAgentStore.getState().cancelTurn(sessionKey)}
-      />
+      >
+        <Button
+          type="button"
+          className="agent-provider"
+          title={`${provider.name} · 打开模型设置`}
+          onClick={() => setSettingsOpen(true)}
+        >
+          <span className="agent-provider-dot" aria-hidden="true" data-running={session.running} />
+          <span className="truncate">{provider.name}</span>
+          <ChevronDown />
+        </Button>
+      </AgentComposer>
     </section>
   )
 }

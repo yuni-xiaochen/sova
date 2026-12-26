@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { KeyRound, RefreshCw, X } from 'lucide-react'
+import { Boxes, Cloud, KeyRound, Monitor, RefreshCw, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AppSettings,
@@ -9,10 +9,12 @@ import type {
 import { validateProviderBaseUrl } from '../../../../shared/provider.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
+import { SettingsLayout } from '../shell/Preferences.tsx'
 import { PROVIDER_FALLBACKS, useAgentStore } from './store.ts'
 
 interface PresetMeta {
   id: ModelProviderPresetId
+  icon: LucideIcon
   name: string
   hint: string
 }
@@ -20,18 +22,21 @@ interface PresetMeta {
 const PRESETS: PresetMeta[] = [
   {
     id: 'fake-agent',
-    name: '本地演示 (fake-agent)',
-    hint: '零 Token 脚本化演示，无需网络与 API Key。',
+    icon: Monitor,
+    name: '本地演示',
+    hint: '离线体验示例回答、公式和知识卡片，无需 API Key。切换到在线服务后，模型才会根据问题生成回答。',
   },
   {
     id: 'deepseek',
-    name: 'DeepSeek (deepseek)',
-    hint: '默认 Base URL：https://api.deepseek.com，默认模型：deepseek-chat。',
+    icon: Cloud,
+    name: 'DeepSeek',
+    hint: '地址和模型留空时，使用 DeepSeek 官方接口和 deepseek-chat。',
   },
   {
     id: 'openai-compatible',
-    name: 'OpenAI 兼容 (openai-compatible)',
-    hint: '默认 Base URL：https://api.openai.com/v1，默认模型：gpt-4o-mini。',
+    icon: Boxes,
+    name: 'OpenAI 兼容',
+    hint: '地址和模型留空时，使用 OpenAI 官方接口和 gpt-4o-mini。',
   },
 ]
 
@@ -305,19 +310,7 @@ export function ModelSettingsDialog() {
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="agent-dialog-backdrop" />
-        <Dialog.Popup className="agent-dialog">
-          <header className="agent-dialog-header">
-            <div>
-              <Dialog.Title className="agent-dialog-title">模型设置</Dialog.Title>
-              <Dialog.Description className="agent-dialog-description text-caption text-muted">
-                选择智能体使用的模型服务商。API Key 仅保存到本地安全存储，绝不回显明文。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close className="control icon-button" aria-label="关闭模型设置">
-              <X />
-            </Dialog.Close>
-          </header>
-
+        <SettingsLayout busy={saving || clearing}>
           {loading && !drafts ? (
             <div className="skeleton" aria-label="正在读取模型设置" />
           ) : loadError && !drafts ? (
@@ -341,16 +334,15 @@ export function ModelSettingsDialog() {
                     disabled={formDisabled}
                     onClick={() => chooseProvider(preset.id)}
                   >
+                    <preset.icon />
                     <strong>{preset.name}</strong>
-                    <span className="text-caption text-muted">{preset.hint}</span>
                   </button>
                 ))}
               </div>
 
               {selected === 'fake-agent' ? (
                 <p className="agent-dialog-note text-secondary">
-                  已选择本地演示 (fake-agent)：无需 Base URL、模型或 API Key，零 Token 输出 Markdown 与
-                  LaTeX 示例。
+                  {selectedMeta.hint}
                 </p>
               ) : (
                 <div className="agent-dialog-fields">
@@ -412,7 +404,7 @@ export function ModelSettingsDialog() {
                         type="button"
                         className="danger"
                         aria-label="清除密钥 (null)"
-                        title="清除密钥 (null)"
+                        title="清除当前服务的密钥"
                         disabled={formDisabled || !draft?.hasApiKey}
                         onClick={() => void clearKey()}
                       >
@@ -445,7 +437,7 @@ export function ModelSettingsDialog() {
               </footer>
             </>
           )}
-        </Dialog.Popup>
+        </SettingsLayout>
       </Dialog.Portal>
     </Dialog.Root>
   )

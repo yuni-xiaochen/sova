@@ -1,5 +1,5 @@
 import { Tabs } from '@base-ui/react/tabs'
-import { Layers, MessagesSquare } from 'lucide-react'
+import { Layers, Sparkles } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { AgentChatPanel } from '../agents/AgentChatPanel.tsx'
@@ -65,7 +65,7 @@ function CardList({ cards }: { cards: KnowledgeCard[] }) {
       {visible.map(({ id, source, title, body }) => (
         <article
           key={id}
-          className="mb-3 overflow-hidden rounded-[var(--radius-card)] bg-surface p-3"
+          className="knowledge-card"
           style={long ? { height: rowHeight - 12 } : undefined}
         >
           <strong className={long ? 'line-clamp-1' : undefined}>{title}</strong>
@@ -98,6 +98,20 @@ function CardList({ cards }: { cards: KnowledgeCard[] }) {
   )
 }
 
+function EmptyCards({ hasDocument }: { hasDocument: boolean }) {
+  return (
+    <div className="cards-empty">
+      <Layers />
+      <h2>{hasDocument ? '暂无知识卡片' : '还没有打开文档'}</h2>
+      <p>
+        {hasDocument
+          ? '在原文中选中文字，点击「收入知识卡片」即可保存。'
+          : '打开 PDF 后，可以在这里回顾摘录，点击页码跳回原文。'}
+      </p>
+    </div>
+  )
+}
+
 function Cards({ documentId, active }: { documentId?: string; active: boolean }) {
   const pending = useShell((s) => s.pendingSelectionAction)
   const cardsVersion = useShell((s) => s.cardsVersion)
@@ -126,7 +140,7 @@ function Cards({ documentId, active }: { documentId?: string; active: boolean })
       })
       if (!result.ok) throw new Error()
       setFailures((items) => items.filter((item) => item.id !== id))
-      refresh((n) => n + 1)
+      useShell.getState().bumpCardsVersion()
     } catch {
       setFailures((items) => (items.some((item) => item.id === id) ? items : [...items, event]))
     } finally {
@@ -174,7 +188,7 @@ function Cards({ documentId, active }: { documentId?: string; active: boolean })
           </p>
         ))}
       {!documentId ? (
-        <p>请选择文档</p>
+        <EmptyCards hasDocument={false} />
       ) : error ? (
         <p role="alert">
           读取卡片失败<Button onClick={() => refresh((n) => n + 1)}>重试</Button>
@@ -184,7 +198,7 @@ function Cards({ documentId, active }: { documentId?: string; active: boolean })
       ) : cards.length ? (
         <CardList cards={cards} />
       ) : (
-        <p className="text-center text-secondary">暂无知识卡片</p>
+        <EmptyCards hasDocument />
       )}
     </>
   )
@@ -193,27 +207,28 @@ function Cards({ documentId, active }: { documentId?: string; active: boolean })
 export function InspectorPane() {
   const tab = useShell((s) => s.tab)
   const doc = useShell(selectedDocument)
+  const reading = useShell((s) => s.view === 'reader')
   return (
     <Tabs.Root
-      value={tab}
+      value={reading ? tab : 'tutor'}
       className="flex h-full flex-col"
       onValueChange={(value) => useShell.setState({ tab: value === 'cards' ? 'cards' : 'tutor' })}
     >
-      <Tabs.List className="toolbar" aria-label="伴读工具">
+      <Tabs.List className="toolbar" aria-label={reading ? '伴读工具' : '助手工具'}>
         <Tabs.Tab value="tutor">
-          <MessagesSquare />
-          伴读助教
+          <Sparkles />
+          {reading ? 'AI 伴读' : '智能助手'}
         </Tabs.Tab>
-        <Tabs.Tab value="cards">
+        {reading && <Tabs.Tab value="cards">
           <Layers />
           知识卡片
-        </Tabs.Tab>
+        </Tabs.Tab>}
       </Tabs.List>
       <Tabs.Panel value="tutor" className="inspector-content agent-panel-host" keepMounted>
-        <AgentChatPanel />
+        <AgentChatPanel global={!reading} />
       </Tabs.Panel>
       <Tabs.Panel value="cards" className="inspector-content" keepMounted>
-        <Cards documentId={doc?.id} active={tab === 'cards'} />
+        <Cards documentId={doc?.id} active={reading && tab === 'cards'} />
       </Tabs.Panel>
     </Tabs.Root>
   )

@@ -5,6 +5,7 @@ import { resolveAuthorizedDocumentId } from '../shared/agent.ts'
 import type { StudyDocument } from '../shared/document.ts'
 import type { CardSearchResult, SearchCardsRequest } from '../shared/ipc.ts'
 import type { CardSourceRef } from '../shared/knowledge.ts'
+import { hasPersonalTag } from '../shared/personal-entries.ts'
 import { readPdfContext, type PdfAssetPaths, type PdfContextStorage, type PdfContextResult } from './pdf-context.ts'
 import { roleTools, type AgentToolName } from './roles.ts'
 
@@ -288,7 +289,8 @@ export function createAgentTools(runtime: AgentToolRuntime) {
       )
       let matches: CardSearchResult[]
       try {
-        matches = await storage.searchCards({ query, limit })
+        const cards = await storage.searchCards({ query, limit })
+        matches = cards.filter(({ card }) => !hasPersonalTag(card.tags))
       } catch {
         return textResult('知识卡片检索暂时不可用，请稍后重试。', { results: [] })
       }

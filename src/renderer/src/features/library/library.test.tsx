@@ -168,8 +168,7 @@ describe('library states', () => {
   it('shows guided empty states for spaces and documents', async () => {
     const ipc = setupIpc()
     await renderLoaded()
-    expect(screen.getByText('还没有课程或科研空间')).toBeVisible()
-    expect(screen.getByRole('button', { name: '创建第一个空间' })).toBeVisible()
+    expect(screen.getByText('还没有资料空间')).toBeVisible()
     expect(screen.getByRole('button', { name: '新建空间' })).toBeVisible()
 
     cleanup()
@@ -177,8 +176,8 @@ describe('library states', () => {
     ipc.spaces.push(space('s1', '线性代数'))
     await renderLoaded()
     expect(screen.getByText('这个空间还没有 PDF 文档')).toBeVisible()
-    expect(screen.getByRole('button', { name: '导入第一份 PDF' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: /课程文档/ })).toHaveTextContent('0')
+    expect(screen.getByRole('button', { name: '导入 PDF' })).toBeEnabled()
+    expect(screen.getByRole('heading', { name: /空间文档/ })).toHaveTextContent('0')
   })
 })
 
@@ -384,7 +383,7 @@ describe('deletions and selection persistence', () => {
     await waitFor(() =>
       expect(ipc.invoke).toHaveBeenCalledWith('spaces.delete', { spaceId: 's2' }),
     )
-    expect(await screen.findByText('还没有课程或科研空间')).toBeVisible()
+    expect(await screen.findByText('还没有资料空间')).toBeVisible()
   })
 
   it('confirms document deletion inline, supports cancel and advances selection', async () => {
@@ -545,7 +544,7 @@ describe('review regressions', () => {
     )
     setupIpc({ spaces: [space('s1', '大课程')], documents: docs })
     const { container } = await renderLoaded()
-    expect(screen.getByRole('heading', { name: /课程文档/ })).toHaveTextContent('300')
+    expect(screen.getByRole('heading', { name: /空间文档/ })).toHaveTextContent('300')
     const rows = container.querySelectorAll('button.row.document')
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.length).toBeLessThan(50)

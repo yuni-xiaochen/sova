@@ -1,0 +1,126 @@
+import {
+  BookOpen, BriefcaseBusiness, Compass, FlaskConical, GraduationCap, Languages, Layers,
+  LayoutGrid, MessageCircle, Moon, NotebookText, PanelLeft, PanelRight, Search,
+  Settings, SquarePen, Sun, Target, type LucideIcon,
+} from 'lucide-react'
+import { Button, IconButton } from '../../components/ui/Button.tsx'
+import { changeTheme, selectedDocument, useShell } from '../shell/store.ts'
+import { areaKeys, areas, titles, type Area } from './entries.ts'
+
+export const areaIcons: Record<Area, LucideIcon> = {
+  course: GraduationCap,
+  research: FlaskConical,
+  exam: Languages,
+  career: BriefcaseBusiness,
+  interest: Compass,
+}
+
+export function ActivityRail() {
+  const view = useShell((s) => s.view)
+  const assistant = useShell((s) => s.assistantOpen && !s.inspectorCollapsed)
+  const navigate = useShell((s) => s.navigate)
+  const dark = useShell((s) => s.resolvedTheme === 'dark')
+  const reading = view === 'reader'
+  return (
+    <nav className="activity-rail" aria-label="工作区切换">
+      <IconButton label="工作台" aria-pressed={!reading && view !== 'knowledge'}
+        onClick={() => navigate('overview')}><LayoutGrid /></IconButton>
+      <IconButton label="快速记录" onClick={() => useShell.setState({
+        editor: { kind: 'journal', area: useShell.getState().area },
+      })}><SquarePen /></IconButton>
+      <IconButton label="资料阅读" aria-pressed={reading}
+        onClick={() => navigate('reader')}><BookOpen /></IconButton>
+      <IconButton label="知识库" aria-pressed={view === 'knowledge'}
+        onClick={() => navigate('knowledge')}><Layers /></IconButton>
+      <IconButton label="智能助手" aria-pressed={reading ? undefined : assistant}
+        onClick={() => useShell.setState({
+          assistantOpen: !assistant, inspectorCollapsed: false, tab: 'tutor',
+        })}><MessageCircle /></IconButton>
+      <div className="flex-1" />
+      <IconButton label={dark ? '切换到浅色' : '切换到深色'}
+        onClick={() => void changeTheme(dark ? 'light' : 'dark')}>
+        {dark ? <Sun /> : <Moon />}
+      </IconButton>
+      <IconButton label="设置" onClick={() => useShell.setState({
+        settingsOpen: true, settingsPage: 'appearance',
+      })}><Settings /></IconButton>
+    </nav>
+  )
+}
+
+const links = [
+  ['overview', LayoutGrid], ['goals', Target], ['journal', NotebookText],
+] as const
+
+export function WorkspaceNav() {
+  const view = useShell((s) => s.view)
+  const area = useShell((s) => s.area)
+  const navigate = useShell((s) => s.navigate)
+  return (
+    <div className="workspace-nav">
+      {links.map(([key, Icon]) => (
+        <Button key={key} aria-pressed={!area && (view === key || (key === 'goals' && view === 'completed'))}
+          onClick={() => navigate(key)}>
+          <Icon />{titles[key]}
+        </Button>
+      ))}
+      <h2>生涯方向</h2>
+      {areaKeys.map((key) => {
+        const Icon = areaIcons[key]
+        return (
+          <Button key={key} aria-pressed={area === key} onClick={() => navigate('overview', key)}>
+            <Icon />{areas[key]}
+          </Button>
+        )
+      })}
+    </div>
+  )
+}
+
+function ReadingTitle() {
+  const doc = useShell(selectedDocument)
+  const spaceName = useShell((s) => s.spaces.find((item) => item.id === s.spaceId)?.name)
+  const livePage = useShell((s) => s.livePage)
+  const page = livePage && livePage.documentId === doc?.id ? livePage.page : doc?.lastReadPage
+  return (
+    <>
+      <h1 className="truncate" title={doc?.title ?? spaceName}>
+        {doc?.title ?? spaceName ?? titles.reader}
+      </h1>
+      {doc && <span className="reader-detail text-caption text-muted">{page} / {doc.pageCount} 页</span>}
+    </>
+  )
+}
+
+export function WorkspaceHeader({ toggleLeft, toggleRight }: {
+  toggleLeft: () => void
+  toggleRight: () => void
+}) {
+  const left = useShell((s) => s.sidebarCollapsed)
+  const right = useShell((s) => s.inspectorCollapsed)
+  const area = useShell((s) => s.area)
+  const view = useShell((s) => s.view)
+  const navigate = useShell((s) => s.navigate)
+  const themeError = useShell((s) => s.themeError)
+  return (
+    <>
+      <header className="workspace-header">
+        <IconButton label={left ? '展开左栏' : '折叠左栏'} aria-expanded={!left} onClick={toggleLeft}>
+          <PanelLeft />
+        </IconButton>
+        <Button onClick={() => navigate('overview')}>个人工作区</Button>
+        <span aria-hidden="true">/</span>
+        {view === 'reader' ? <ReadingTitle /> : (
+          <strong className="truncate">{area ? areas[area] : titles[view]}</strong>
+        )}
+        <Button className="search-link" onClick={() => navigate('search')}>
+          <Search />搜索 <kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
+        </Button>
+        <IconButton label={right ? '展开右栏' : '折叠右栏'} aria-expanded={!right} onClick={toggleRight}>
+          <PanelRight />
+        </IconButton>
+      </header>
+      {themeError && <p role="alert">主题设置失败，请重试。</p>}
+    </>
+  )
+}
