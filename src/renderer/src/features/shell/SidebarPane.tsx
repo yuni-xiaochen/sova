@@ -16,7 +16,7 @@ export function SidebarPane() {
       <nav data-library-scroll className="min-h-0 flex-1 overflow-auto" aria-label="工作区导航">
         {reading ? (
           <div className="workspace-nav">
-            <Button onClick={() => useShell.getState().navigate('overview')}><ArrowLeft />返回工作台</Button>
+            <Button onClick={() => useShell.getState().navigate('today')}><ArrowLeft />返回工作台</Button>
           </div>
         ) : <WorkspaceNav />}
         <SidebarLibrary showDocuments={reading} />

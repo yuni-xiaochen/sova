@@ -1,0 +1,128 @@
+import {
+  ArrowRight, ArrowUpRight, BookOpen, ChevronRight, Compass, Feather, Leaf, MessagesSquare,
+  Plus, RefreshCw, Route, SquarePen, Sun, Telescope,
+} from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Button } from '../../components/ui/Button.tsx'
+import { loadLibrary, selectDocument } from '../library/actions.ts'
+import { useShell } from '../shell/store.ts'
+import { Campus } from './Campus.tsx'
+import { EntryRow } from './EntryRow.tsx'
+import { localDay } from './entries.ts'
+import { todaySummary } from './todaySummary.ts'
+import type { useEntries } from './useEntries.ts'
+
+const questions = [
+  [
+    [Leaf, '校园生活', '今天哪一刻，你想在毕业时再想起？'],
+    [Compass, '兴趣探索', '这学期，有什么一直想试的事？'],
+    [MessagesSquare, '团队合作', '最近一次合作，你负责了哪一部分？'],
+  ],
+  [
+    [Sun, '日常片段', '今天有什么意料之外的小收获？'],
+    [Telescope, '未来方向', '如果能跟着一个人工作一天，你会选谁？'],
+    [Feather, '学习心得', '最近弄懂的一个问题，你会怎么讲给朋友听？'],
+  ],
+] as const
+
+function Inspirations() {
+  const [index, setIndex] = useState(0)
+  return (
+    <section className="today-section inspirations">
+      <header>
+        <h2>记录灵感</h2>
+        <Button onClick={() => setIndex((index + 1) % questions.length)}><RefreshCw />换一组</Button>
+      </header>
+      {questions[index].map(([Icon, label, question]) => (
+        <button className="control prompt-line" key={label}
+          onClick={() => useShell.setState({ editor: { kind: 'journal', template: question + '\n\n' } })}>
+          <Icon /><strong>{label}</strong><span>{question}</span><ArrowUpRight />
+        </button>
+      ))}
+    </section>
+  )
+}
+
+export function Today({ data, date }: { data: ReturnType<typeof useEntries>; date: Date }) {
+  const status = useShell((s) => s.status)
+  const documents = useShell((s) => s.documents)
+  const selected = useShell((s) => s.documentId)
+  const navigate = useShell((s) => s.navigate)
+  const day = localDay(date)
+  const summary = useMemo(() => todaySummary(data.entries, documents, day, selected),
+    [data.entries, documents, day, selected])
+  const { goals, goalCount, doc, previous, notes, noteCount } = summary
+  const empty = status === 'ready' && !data.loading && !data.failed && summary.empty
+  const waiting = status === 'loading' || data.loading
+  return (
+    <div className="workspace-page today-page">
+      <header className="today-masthead">
+        <Campus />
+        <div>
+          <time dateTime={day}>
+            {date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })}
+            <span>{date.toLocaleDateString('zh-CN', { weekday: 'long' })}</span>
+          </time>
+          <h1>今天</h1>
+          <div className="today-actions">
+            <Button className="solid" onClick={() => useShell.setState({ editor: { kind: 'journal' } })}>
+              <SquarePen />记一件事
+            </Button>
+            {empty && <Button className="preview-start" onClick={() => useShell.setState({ previewOpen: true })}>
+              <Route />体验四年
+            </Button>}
+          </div>
+        </div>
+      </header>
+      {data.failed && (
+        <p role="alert">无法读取目标和记录。<Button onClick={data.retry}>重试记录</Button></p>
+      )}
+      {status === 'error' && (
+        <p role="alert">无法读取资料。<Button onClick={() => void loadLibrary()}>重试资料</Button></p>
+      )}
+      {waiting ? (
+        <div className="library-loading" role="status" aria-label="正在加载今天的内容">
+          <div className="skeleton" /><div className="skeleton" /><div className="skeleton" />
+        </div>
+      ) : empty ? <Inspirations /> : (
+        <>
+          {!data.failed && (
+            <section className="today-section">
+              <header>
+                <h2>当前目标{goalCount > 0 && <span>{goalCount}</span>}</h2>
+                <Button onClick={() => navigate('goals')}>所有目标<ChevronRight /></Button>
+              </header>
+              {goals.map((entry) => <EntryRow entry={entry} today key={entry.card.id} />)}
+              {!goalCount && <Button className="add-goal" onClick={() => useShell.setState({ editor: { kind: 'goal' } })}>
+                <Plus />添加目标
+              </Button>}
+            </section>
+          )}
+          {status === 'ready' && (doc || (previous && !data.failed)) && (
+            <section className="today-section">
+              <header><h2>继续上次工作</h2></header>
+              {doc ? (
+                <button className="control resume-file" onClick={() => selectDocument(doc.id)} title={doc.title}>
+                  <BookOpen />
+                  <strong className="truncate">{doc.title}</strong>
+                  <span>第 {doc.lastReadPage} / {doc.pageCount} 页</span>
+                  <ArrowRight />
+                </button>
+              ) : previous && <EntryRow entry={previous} />}
+            </section>
+          )}
+          {!data.failed && (
+            <section className="today-section">
+              <header>
+                <h2>今天写下的{noteCount > 0 && <span>{noteCount}</span>}</h2>
+                <Button onClick={() => navigate('journal', undefined, day)}>查看当天<ChevronRight /></Button>
+              </header>
+              {notes.map((entry) => <EntryRow entry={entry} key={entry.card.id} today />)}
+              {!noteCount && <p className="workspace-quiet">今天的成长记录和知识卡片会留在这里。</p>}
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

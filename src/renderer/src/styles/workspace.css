@@ -433,13 +433,13 @@
     grid-column: 2;
     font-size: var(--text-caption);
   }
-  .search-link kbd, .entry-open small { display: none; }
+  .search-link kbd, .entry-open small:not(.goal-status) { display: none; }
   .workspace-header { padding-inline: 6px; gap: 2px; }
   .page-heading { margin-bottom: 20px; }
   .home-section + .home-section, .workspace-page > .home-section { margin-top: 24px; }
 }
 @container reader (width < 370px) {
-  .workspace-header > span, .workspace-header > .control:nth-child(2) { display: none; }
+  .workspace-header .search-link span { display: none; }
   .page-heading { flex-wrap: wrap; }
   .page-heading h1 { font-size: var(--text-title); }
 }

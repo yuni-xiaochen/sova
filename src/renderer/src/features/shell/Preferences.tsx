@@ -95,6 +95,8 @@ function Shortcuts() {
       <div className="settings-rows">
         {[
           ['搜索工作区', mod + ' K'],
+          ['记一件事', mod + ' N'],
+          ['后退 / 前进', 'Alt ← / →'],
           ['展开或折叠左栏', mod + ' B'],
           ['展开或折叠右栏', mod + ' Shift B'],
           ['关闭对话框', 'Esc'],

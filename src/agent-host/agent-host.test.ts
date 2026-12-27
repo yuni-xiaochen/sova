@@ -92,6 +92,18 @@ function deferred<T>() {
 }
 
 describe('AgentHost routing', () => {
+  it('aborts an online turn before instantiating a deferred provider', async () => {
+    const host = new AgentHost({
+      storage: emptyStorage,
+      settings: settingsPort(accessFor('deepseek')).settings,
+    })
+    const controller = new AbortController()
+    controller.abort()
+    const events = await collect(host.streamTurn(request(), controller.signal))
+    expect(events[1]).toMatchObject({ type: 'turn.error', code: 'CANCELLED' })
+    host.dispose()
+  })
+
   it('routes fake-agent turns to FakeAgent with one atomic access read and no API key use', async () => {
     const fake = stubProvider([
       { type: 'turn.started', turnId: 'turn-1', role: 'tutor', startedAt: 't' },

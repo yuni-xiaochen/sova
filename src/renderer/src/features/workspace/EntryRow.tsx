@@ -1,0 +1,54 @@
+import { Circle, CircleCheck, Layers, NotebookText } from 'lucide-react'
+import { useState } from 'react'
+import { useShell } from '../shell/store.ts'
+import { areas, isComplete, toggleStatus, type Entry } from './entries.ts'
+
+export function EntryRow({ entry, today = false }: { entry: Entry; today?: boolean }) {
+  const { card, area, kind, day } = entry
+  const [failed, setFailed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const completed = isComplete(card)
+  async function toggle() {
+    if (busy) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      const result = await window.sova.invoke('cards.update', {
+        cardId: card.id, tags: toggleStatus(card),
+      })
+      if (!result.ok) throw new Error()
+      useShell.getState().bumpCardsVersion()
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const Icon = kind === 'knowledge' ? Layers : NotebookText
+  return (
+    <div className="entry-row" data-complete={completed}>
+      {kind === 'goal' ? (
+        <button className="control icon-button" disabled={busy} aria-pressed={completed}
+          aria-label={(completed ? '重新开启 ' : '完成 ') + card.title}
+          onClick={() => void toggle()}>
+          {completed ? <CircleCheck /> : <Circle />}
+        </button>
+      ) : <Icon />}
+      <button className="control entry-open" onFocus={() => useShell.setState({ focusedId: card.id })}
+        onClick={() => useShell.setState({ editor: entry, focusedId: card.id })} title={card.title}>
+        <span className="truncate">{card.title}</span>
+        {area && <small>{areas[area]}</small>}
+        {today && kind === 'goal' && <small className="goal-status">进行中</small>}
+        {today && kind !== 'goal' && <time dateTime={card.createdAt}>
+          {new Date(card.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+        </time>}
+        {!today && kind !== 'goal' && day && (
+          <time dateTime={day} title={day}>
+            {(day.startsWith(String(new Date().getFullYear())) ? day.slice(5) : day).replaceAll('-', '/')}
+          </time>
+        )}
+      </button>
+      {failed && <span role="alert">更新失败，请重试</span>}
+    </div>
+  )
+}

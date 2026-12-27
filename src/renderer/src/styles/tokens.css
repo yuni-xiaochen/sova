@@ -44,6 +44,9 @@
   --art-glint: #929cf0;
   --owl-crown: var(--art-feather);
   --owl-wing: var(--art-ink);
+  --campus-ink: #777c96;
+  --campus-wash: #e7e9f1;
+  --campus-sun: #e1e5ff;
 
   /* Semantic status colors */
   --attention: #d97706;
@@ -121,6 +124,7 @@
   --text-title: 22px;
   --text-welcome: 26px;
   --text-page: 25px;
+  --text-today: 34px;
   --text-section: 15px;
   --text-markdown-h1: 1.25em;
   --text-markdown-h2: 1.15em;
@@ -192,6 +196,9 @@
   --art-glint: #8c94e8;
   --owl-crown: #929cff;
   --owl-wing: #5056b0;
+  --campus-ink: #979ebd;
+  --campus-wash: #292d3c;
+  --campus-sun: #3b405f;
   --shadow-primary: inset 0 1px 0 rgb(255 255 255 / 18%), 0 2px 5px rgb(0 0 0 / 28%);
 
   --attention: #f59e0b;

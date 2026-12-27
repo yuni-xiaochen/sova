@@ -202,7 +202,7 @@ select.field {
   container: sidebar / inline-size;
 }
 .reader {
-  container: reader / inline-size;
+  container: reader / size;
   margin: var(--workspace-inset) 0;
   height: calc(100% - 2 * var(--workspace-inset));
   overflow: clip;

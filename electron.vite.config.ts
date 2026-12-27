@@ -16,6 +16,16 @@ export default defineConfig({
   main: {
     plugins: [
       {
+        name: 'sova-window-icons',
+        async writeBundle({ dir }) {
+          const target = resolve(dir ?? 'out/main')
+          await mkdir(target, { recursive: true })
+          await Promise.all(['icon.ico', 'icon.png'].map((file) =>
+            cp(resolve(import.meta.dirname, 'resources', file), resolve(target, file)),
+          ))
+        },
+      },
+      {
         name: 'sova-offline-pdfjs',
         async writeBundle({ dir }) {
           const dist = resolve(import.meta.dirname, 'node_modules/pdfjs-dist')
@@ -67,6 +77,7 @@ export default defineConfig({
   },
   renderer: {
     build: {
+      minify: 'esbuild',
       // Never inline font binaries into CSS data: URLs so `font-src 'self'`
       // can load KaTeX fonts offline over file://.
       assetsInlineLimit: (filePath) => (/\.(woff2?|ttf|otf)(\?.*)?$/i.test(filePath) ? false : undefined),

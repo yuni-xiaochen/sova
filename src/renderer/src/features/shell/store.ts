@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { saveSelection } from '../library/selectionStorage.ts'
+import { travel, visit, type Direction, type Navigation } from './navigation.ts'
 import type { Area, Destination, Editor } from '../workspace/entries.ts'
 import type {
   CourseSpace,
@@ -32,10 +33,9 @@ export interface PendingJump {
   rects?: NormalizedRect[]
 }
 
-interface ShellState {
-  view: Destination
-  area?: Area
-  day?: string
+interface ShellState extends Navigation {
+  previewOpen: boolean
+  move: (direction: Direction) => void
   editor?: Editor
   assistantOpen: boolean
   settingsPage: 'appearance' | 'models' | 'keyboard'
@@ -65,13 +65,10 @@ interface ShellState {
   status: 'loading' | 'ready' | 'error'
   spaces: CourseSpace[]
   documents: StudyDocument[]
-  spaceId?: string
-  documentId?: string
   importing: boolean
   spaceFormOpen: boolean
   notice?: LibraryNotice
   actionError?: string
-  selectionVersion: number
   mutationVersion: number
   cardsVersion: number
   bumpCardsVersion: () => void
@@ -82,14 +79,30 @@ interface ShellState {
 let jumpSequence = 0
 
 export const useShell = create<ShellState>((set, get) => ({
-  view: 'overview',
+  view: 'today',
+  query: '',
+  listPage: 0,
+  scrollTop: 0,
+  back: [],
+  forward: [],
+  previewOpen: false,
   assistantOpen: false,
   settingsPage: 'models',
   navigate(view, area, day) {
-    set((state) => ({
-      view, area, day, assistantOpen: false,
-      selectionVersion: state.selectionVersion + 1,
-    }))
+    const state = get()
+    if (state.previewOpen) return
+    const route = view === 'reader'
+      ? { view, documentId: state.documentId, spaceId: state.spaceId }
+      : { view, area, day }
+    set(visit(state, route))
+  },
+  move(direction) {
+    const state = get()
+    if (state.editor || state.settingsOpen || state.previewOpen) return
+    const next = travel(state, direction)
+    if (!next) return
+    set(next)
+    if (next.view === 'reader') saveSelection({ spaceId: next.spaceId, documentId: next.documentId })
   },
   dispatchSelectionAction(event) {
     set({
@@ -143,7 +156,7 @@ export const useShell = create<ShellState>((set, get) => ({
       get().mutationVersion === mutationVersion
     const pendingJump = { id: crypto.randomUUID(), target, highlightId, rects }
     if (documentId === get().documentId) {
-      set({ pendingJump, view: 'reader', area: undefined, day: undefined })
+      set({ ...visit(get(), { view: 'reader', spaceId, documentId }), pendingJump })
       return
     }
     try {
@@ -171,14 +184,9 @@ export const useShell = create<ShellState>((set, get) => ({
         ]
       }
       set({
+        ...visit(get(), { view: 'reader', spaceId: dest, documentId }),
         pendingJump,
-        view: 'reader',
-        area: undefined,
-        day: undefined,
         documents: updated,
-        documentId,
-        spaceId: dest,
-        selectionVersion: selectionVersion + 1,
       })
       saveSelection({ spaceId: dest, documentId })
     } catch {
