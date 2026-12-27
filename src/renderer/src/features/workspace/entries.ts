@@ -3,7 +3,7 @@ import { personalTags } from '../../../../shared/personal-entries.ts'
 
 export type Area = CourseSpace['category']
 export type EntryKind = 'goal' | 'journal' | 'knowledge'
-export type Destination = 'overview' | 'goals' | 'completed' | 'journal' | 'knowledge' | 'reader' | 'search'
+export type Destination = 'today' | 'overview' | 'goals' | 'completed' | 'journal' | 'knowledge' | 'reader' | 'search'
 export type Editor = { kind: EntryKind; card?: KnowledgeCard; area?: Area; template?: string }
 
 export const areas: Record<Area, string> = {
@@ -17,6 +17,7 @@ export const areas: Record<Area, string> = {
 export const areaKeys = Object.keys(areas) as Area[]
 
 export const titles: Record<Destination, string> = {
+  today: '今天',
   overview: '生涯总览',
   goals: '我的目标',
   completed: '我的目标',

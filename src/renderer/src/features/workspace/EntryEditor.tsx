@@ -1,14 +1,16 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { ExternalLink, Trash2, X } from 'lucide-react'
+import { ChevronDown, ExternalLink, Layers, NotebookPen, Tag, Target, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
 import { areaKeys, areas, entryTags, type Area, type Editor } from './entries.ts'
 
 const labels = { goal: '目标', journal: '成长记录', knowledge: '知识卡片' }
+const icons = { goal: Target, journal: NotebookPen, knowledge: Layers }
 
 export function EntryEditor({ editor }: { editor: Editor }) {
   const { card, kind, template } = editor
+  const Icon = icons[kind]
   const [area, setArea] = useState<Area | ''>(editor.area ?? '')
   const [title, setTitle] = useState(card?.title ?? '')
   const [body, setBody] = useState(card?.body ?? template ?? '')
@@ -54,7 +56,7 @@ export function EntryEditor({ editor }: { editor: Editor }) {
         <Dialog.Backdrop className="agent-dialog-backdrop" />
         <Dialog.Popup className="entry-dialog" aria-describedby={undefined}>
           <header>
-            <Dialog.Title>{card ? '编辑' : '新建'}{labels[kind]}</Dialog.Title>
+            <Dialog.Title><Icon />{card ? '编辑' : '新建'}{labels[kind]}</Dialog.Title>
             <Dialog.Close className="control icon-button" aria-label="关闭编辑" disabled={busy}>
               <X />
             </Dialog.Close>
@@ -77,12 +79,13 @@ export function EntryEditor({ editor }: { editor: Editor }) {
           />
           {kind !== 'knowledge' && (
             <label className="entry-area">
-              生涯方向
+              <Tag />生涯方向
               <select className="field" value={area} disabled={busy}
                 onChange={(event) => setArea(event.target.value as Area | '')}>
                 <option value="">未分类</option>
                 {areaKeys.map((key) => <option key={key} value={key}>{areas[key]}</option>)}
               </select>
+              <ChevronDown />
             </label>
           )}
           {source && (

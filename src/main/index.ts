@@ -12,7 +12,7 @@ import {
 } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type { ThemeMode } from '../shared/ipc.ts'
-import { createAgentHost, type AgentHost } from '../agent-host/index.ts'
+import { createAgentHost, type AgentHost } from '../agent-host/host.ts'
 import { registerIpc } from './ipc/index.ts'
 import type { Settings } from './ipc/settings.ts'
 import { openSettings } from './ipc/settings.ts'
@@ -56,7 +56,10 @@ function openWindow() {
     return
   }
   const initial = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  const icon = join(import.meta.dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png')
+  if (process.platform === 'darwin') app.dock?.setIcon(icon)
   const window = new BrowserWindow({
+    icon,
     width: 1360,
     height: 880,
     minWidth: 900,
@@ -169,6 +172,7 @@ function manageQuit(
 
 async function start() {
   if (quitStarted) return
+  if (process.platform === 'win32') app.setAppUserModelId?.('app.sova.desktop')
   const userData = app.getPath('userData')
   const storage = createStorageClient({ dbPath: join(userData, 'sova.db') })
   const dev = import.meta.env.DEV && !app.isPackaged && process.env.ELECTRON_RENDERER_URL

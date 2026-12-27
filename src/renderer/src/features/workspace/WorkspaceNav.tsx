@@ -1,10 +1,13 @@
 import {
   BookOpen, BriefcaseBusiness, Compass, FlaskConical, GraduationCap, Languages, Layers,
+  CalendarDays, ChevronLeft, ChevronRight, CircleHelp, House,
   LayoutGrid, MessageCircle, Moon, NotebookText, PanelLeft, PanelRight, Search,
   Settings, SquarePen, Sun, Target, type LucideIcon,
 } from 'lucide-react'
 import { Button, IconButton } from '../../components/ui/Button.tsx'
+import { Owl } from '../../components/ui/Owl.tsx'
 import { changeTheme, selectedDocument, useShell } from '../shell/store.ts'
+import { findVisit } from '../shell/navigation.ts'
 import { areaKeys, areas, titles, type Area } from './entries.ts'
 
 export const areaIcons: Record<Area, LucideIcon> = {
@@ -24,7 +27,7 @@ export function ActivityRail() {
   return (
     <nav className="activity-rail" aria-label="工作区切换">
       <IconButton label="工作台" aria-pressed={!reading && view !== 'knowledge'}
-        onClick={() => navigate('overview')}><LayoutGrid /></IconButton>
+        onClick={() => navigate('today')}><House /></IconButton>
       <IconButton label="快速记录" onClick={() => useShell.setState({
         editor: { kind: 'journal', area: useShell.getState().area },
       })}><SquarePen /></IconButton>
@@ -37,6 +40,9 @@ export function ActivityRail() {
           assistantOpen: !assistant, inspectorCollapsed: false, tab: 'tutor',
         })}><MessageCircle /></IconButton>
       <div className="flex-1" />
+      <IconButton label="帮助 · 体验四年" onClick={() => useShell.setState({ previewOpen: true })}>
+        <CircleHelp />
+      </IconButton>
       <IconButton label={dark ? '切换到浅色' : '切换到深色'}
         onClick={() => void changeTheme(dark ? 'light' : 'dark')}>
         {dark ? <Sun /> : <Moon />}
@@ -49,7 +55,7 @@ export function ActivityRail() {
 }
 
 const links = [
-  ['overview', LayoutGrid], ['goals', Target], ['journal', NotebookText],
+  ['today', CalendarDays], ['overview', LayoutGrid], ['goals', Target], ['journal', NotebookText],
 ] as const
 
 export function WorkspaceNav() {
@@ -102,19 +108,28 @@ export function WorkspaceHeader({ toggleLeft, toggleRight }: {
   const view = useShell((s) => s.view)
   const navigate = useShell((s) => s.navigate)
   const themeError = useShell((s) => s.themeError)
+  const back = useShell((s) => findVisit(s, 'back') >= 0)
+  const forward = useShell((s) => findVisit(s, 'forward') >= 0)
+  const move = useShell((s) => s.move)
   return (
     <>
-      <header className="workspace-header">
+      <header className="workspace-header" aria-label="工作台工具栏">
+        <div className="brand-header">
+          <Owl />
+          <strong className="brand">sova</strong>
+        </div>
         <IconButton label={left ? '展开左栏' : '折叠左栏'} aria-expanded={!left} onClick={toggleLeft}>
           <PanelLeft />
         </IconButton>
-        <Button onClick={() => navigate('overview')}>个人工作区</Button>
-        <span aria-hidden="true">/</span>
+        <IconButton label="后退" disabled={!back} onClick={() => move('back')}><ChevronLeft /></IconButton>
+        <IconButton label="前进" disabled={!forward} onClick={() => move('forward')}><ChevronRight /></IconButton>
+        <span className="workspace-crumb">个人工作区</span>
+        <ChevronRight className="crumb-chevron" aria-hidden="true" />
         {view === 'reader' ? <ReadingTitle /> : (
           <strong className="truncate">{area ? areas[area] : titles[view]}</strong>
         )}
-        <Button className="search-link" onClick={() => navigate('search')}>
-          <Search />搜索 <kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
+        <Button className="search-link" aria-label="搜索" onClick={() => navigate('search')}>
+          <Search /><span>搜索</span><kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
         </Button>
         <IconButton label={right ? '展开右栏' : '折叠右栏'} aria-expanded={!right} onClick={toggleRight}>
           <PanelRight />

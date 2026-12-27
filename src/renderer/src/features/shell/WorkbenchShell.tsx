@@ -1,36 +1,69 @@
 import { Tooltip } from '@base-ui/react/tooltip'
-import { useEffect, useMemo } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels'
 import { loadLibrary } from '../library/actions.ts'
-import { InspectorPane } from './InspectorPane.tsx'
 import { ReaderPane } from './ReaderPane.tsx'
 import { SidebarPane } from './SidebarPane.tsx'
 import { useShell, watchTheme } from './store.ts'
-import { ModelSettingsDialog } from '../agents/ModelSettingsDialog.tsx'
 import { ContextPane } from '../workspace/ContextPane.tsx'
 import { EntryEditor } from '../workspace/EntryEditor.tsx'
 import { Workspace } from '../workspace/Workspace.tsx'
 import { ActivityRail, WorkspaceHeader } from '../workspace/WorkspaceNav.tsx'
 import { useEntries } from '../workspace/useEntries.ts'
+import { PreviewDialog } from '../preview/PreviewDialog.tsx'
+
+const InspectorPane = lazy(async () => ({ default: (await import('./InspectorPane.tsx')).InspectorPane }))
+const ModelSettingsDialog = lazy(async () => ({
+  default: (await import('../agents/ModelSettingsDialog.tsx')).ModelSettingsDialog,
+}))
 
 export function WorkbenchShell() {
   const left = usePanelRef()
   const right = usePanelRef()
+  const [initiallyNarrow] = useState(() => window.innerWidth < 1000)
   const sidebarCollapsed = useShell((s) => s.sidebarCollapsed)
   const inspectorCollapsed = useShell((s) => s.inspectorCollapsed)
   const view = useShell((s) => s.view)
   const area = useShell((s) => s.area)
   const day = useShell((s) => s.day)
   const editor = useShell((s) => s.editor)
+  const settingsOpen = useShell((s) => s.settingsOpen)
+  const previewOpen = useShell((s) => s.previewOpen)
   const assistant = useShell((s) => s.assistantOpen)
   const reading = view === 'reader'
+  // Keep the subscription and drafts alive after the first explicit use.
+  const [inspectorStarted, setInspectorStarted] = useState(false)
+  useEffect(() => {
+    if (reading || assistant) setInspectorStarted(true)
+  }, [reading, assistant])
   const data = useEntries()
   const entries = useMemo(() => area ? data.entries.filter((item) => item.area === area) : data.entries,
     [area, data.entries])
 
   useEffect(() => {
-    if (!inspectorCollapsed && right.current?.isCollapsed()) right.current.expand()
+    if (!inspectorCollapsed && !useShell.getState().inspectorCollapsed && right.current?.isCollapsed()) {
+      right.current.expand()
+    }
   }, [inspectorCollapsed, right])
+
+  useLayoutEffect(() => {
+    let narrow = initiallyNarrow
+    let reopen = initiallyNarrow
+    function resize() {
+      const next = window.innerWidth < 1000
+      if (narrow === next) return
+      narrow = next
+      const pane = right.current
+      if (!pane) return
+      if (next) {
+        reopen = !pane.isCollapsed()
+        if (reopen) pane.collapse()
+      } else if (reopen && pane.isCollapsed()) pane.expand()
+    }
+    resize()
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [right, initiallyNarrow])
 
   function toggle(side: typeof left) {
     const panel = side.current
@@ -42,12 +75,24 @@ export function WorkbenchShell() {
     void loadLibrary()
     const stop = watchTheme()
     function onKey(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || event.keyCode === 229) return
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
       const state = useShell.getState()
-      if (state.editor || state.settingsOpen) return
+      if (state.editor || state.settingsOpen || state.previewOpen) return
+      if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault()
+        if (!event.repeat) state.move(event.key === 'ArrowLeft' ? 'back' : 'forward')
+        return
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        useShell.setState({ editor: { kind: 'journal', area: state.area } })
+        return
+      }
       if (event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        state.navigate('search')
+        if (state.view === 'search') document.querySelector<HTMLInputElement>('.workspace-search input')?.focus()
+        else state.navigate('search')
         return
       }
       if (event.key.toLowerCase() !== 'b') return
@@ -64,6 +109,9 @@ export function WorkbenchShell() {
   return (
     <Tooltip.Provider delay={350}>
       <div className="desktop">
+        <div className="window-toolbar">
+          <WorkspaceHeader toggleLeft={() => toggle(left)} toggleRight={() => toggle(right)} />
+        </div>
         <ActivityRail />
         <Group
           className="workbench"
@@ -96,9 +144,8 @@ export function WorkbenchShell() {
             </aside>
           </Panel>
           <Separator className="divider" aria-label="调整左栏宽度" />
-          <Panel id="reader" minSize="35%" defaultSize="57%">
+          <Panel id="reader" minSize="35%" defaultSize={initiallyNarrow ? '82%' : '57%'}>
             <main className="pane reader">
-              <WorkspaceHeader toggleLeft={() => toggle(left)} toggleRight={() => toggle(right)} />
               {reading ? (
                 <ReaderPane toggleLeft={() => toggle(left)} />
               ) : (
@@ -110,7 +157,7 @@ export function WorkbenchShell() {
           <Panel
             id="inspector"
             panelRef={right}
-            defaultSize="25%"
+            defaultSize={initiallyNarrow ? '0%' : '25%'}
             minSize="228px"
             maxSize="42%"
             collapsible
@@ -124,14 +171,22 @@ export function WorkbenchShell() {
                 }} />
               )}
               <div hidden={!reading && !assistant} className="h-full min-h-0">
-                <InspectorPane />
+                {(inspectorStarted || reading || assistant) && (
+                  <Suspense fallback={<div className="skeleton" aria-label="正在加载助手" />}>
+                    <InspectorPane />
+                  </Suspense>
+                )}
               </div>
             </aside>
           </Panel>
         </Group>
       </div>
-      <ModelSettingsDialog />
+      {settingsOpen && <Suspense fallback={null}><ModelSettingsDialog /></Suspense>}
       {editor && <EntryEditor editor={editor} />}
+      {previewOpen && <PreviewDialog onExit={(record) => useShell.setState({
+        previewOpen: false,
+        editor: record ? { kind: 'journal' } : undefined,
+      })} />}
     </Tooltip.Provider>
   )
 }

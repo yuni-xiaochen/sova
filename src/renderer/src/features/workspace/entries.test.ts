@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import type { KnowledgeCard, StudyDocument } from '../../../../shared/index.ts'
+import { todaySummary } from './todaySummary.ts'
 import {
   entryKind, entryTags, isComplete, localDay, mapEntries, monthDays, toggleStatus,
 } from './entries.ts'
@@ -48,4 +49,25 @@ it('fills Monday-first weeks across leap days and year boundaries', () => {
   expect(localDay(monthDays(2026, 0)[0])).toBe('2025-12-29')
   expect(localDay(monthDays(2026, 11).at(-1)!)).toBe('2027-01-03')
   expect(localDay(new Date(NaN))).toBe('')
+})
+
+it('bounds active goals, filters by local date and respects the selected document', () => {
+  const day = '2026-01-01'
+  const active = Array.from({ length: 4 }, (_, i) => ({
+    ...card, id: String(i), tags: entryTags('goal'),
+  }))
+  const entries = mapEntries([
+    ...active, { ...card, tags: toggleStatus(active[0]) },
+    { ...card, id: 'before', createdAt: '2025-12-31T23:59:00' },
+    { ...card, id: 'new', tags: entryTags('journal') },
+  ], [], [])
+  const docs = [{ id: 'b', updatedAt: now }, { id: 'c', updatedAt: '2026-02-01' }] as StudyDocument[]
+  const summary = todaySummary(entries, docs, day, 'b')
+  expect(summary.goals.map((goal) => goal.card.id)).toEqual(['3', '2', '1'])
+  expect(summary.goalCount).toBe(4)
+  expect(summary.notes.map((note) => note.card.id)).toEqual(['new'])
+  expect(summary.doc).toBe(docs[0])
+  expect(todaySummary(entries, docs, day, 'deleted').doc).toBe(docs[1])
+  expect(todaySummary(entries, [], day).previous?.card.id).toBe('before')
+  expect(todaySummary([], [], day).empty).toBe(true)
 })

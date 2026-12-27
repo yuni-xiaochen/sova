@@ -16,26 +16,28 @@
   color: var(--text-muted);
 }
 .settings-dialog > nav {
-  padding: 18px 12px;
+  padding: 22px 14px;
   box-shadow: var(--line-right);
   background: var(--bg-sidebar);
   overflow-y: auto;
 }
 .settings-dialog nav h2 {
-  margin: 0 8px 16px;
+  margin: 0 10px 20px;
   font-weight: var(--weight-semibold);
-  font-size: var(--text-prose);
+  font-size: var(--text-subhead);
 }
 .settings-dialog nav .control {
   width: 100%;
-  height: var(--nav-height);
+  height: var(--action-height);
+  font-size: var(--text-prose);
+  border-radius: var(--radius-card);
   justify-content: start;
-  padding: 0 8px;
+  padding: 0 10px;
   gap: 10px;
   margin-bottom: 2px;
 }
 .settings-dialog nav [aria-pressed=true] {
-  background: var(--bg-selected);
+  background: var(--bg-current);
   color: var(--text-primary);
 }
 .settings-scroll {
@@ -46,13 +48,13 @@
   display: flex;
   flex-direction: column;
   margin-inline: auto;
-  padding: 42px clamp(24px, 9cqi, 86px) 32px;
+  padding: clamp(28px, 6cqi, 48px) clamp(32px, 8.5cqi, 80px) 32px;
   max-width: 736px;
-  gap: 24px;
+  gap: 32px;
 }
 .settings-content header { margin-bottom: 4px; }
 .settings-content header h2 {
-  font-size: var(--text-title);
+  font-size: var(--text-page);
   font-weight: var(--weight-medium);
   letter-spacing: -0.02em;
 }
@@ -61,9 +63,58 @@
   margin-top: 3px;
 }
 .settings-content section h3 {
-  margin-bottom: 10px;
-  font-weight: var(--weight-medium);
+  margin-bottom: 12px;
+  font-weight: var(--weight-semibold);
   font-size: var(--text-prose);
+}
+.theme-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.theme-picker .control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  height: auto;
+  gap: 8px;
+  padding: 0;
+  border-radius: var(--radius-card);
+}
+.theme-picker .control:enabled:hover { background: transparent; }
+.theme-preview {
+  display: grid;
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+}
+.theme-preview svg { width: 100%; grid-area: 1 / 1; }
+.theme-preview svg + svg { clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%); }
+.theme-preview::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--hairline-inset);
+}
+.theme-picker .control:hover .theme-preview::after {
+  box-shadow: var(--ring-choice-hover);
+}
+.theme-picker [aria-pressed=true] .theme-preview::after,
+.theme-picker [aria-pressed=true]:hover .theme-preview::after {
+  box-shadow: var(--ring-choice);
+}
+.theme-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 2px;
+  line-height: var(--leading-prose);
+}
+.theme-label .lucide { color: var(--accent); stroke-width: 2; }
+.theme-picker [aria-pressed=true] .theme-label {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
 }
 .settings-rows {
   box-shadow: var(--ring-card);
@@ -75,7 +126,7 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 14px 16px;
+  padding: 16px 18px;
 }
 .settings-rows > div + div { box-shadow: var(--line-top); }
 .settings-rows kbd, .settings-options {
@@ -83,12 +134,17 @@
   border-radius: var(--radius-control);
   box-shadow: var(--ring-subtle);
 }
-.settings-rows kbd { padding: 3px 8px; }
+.settings-rows kbd {
+  padding: 3px 8px;
+  font-size: var(--text-caption);
+  font-family: var(--font-sans);
+  color: var(--text-secondary);
+}
 .settings-options { display: flex; padding: 3px; }
 .settings-options .control {
   padding-inline: 12px;
   height: var(--row-height);
-  font-size: var(--text-caption);
+  font-size: var(--text-ui);
 }
 .settings-options [aria-pressed=true], .settings-options [aria-pressed=true]:enabled:hover {
   background: var(--bg-popover);
@@ -99,7 +155,12 @@
   color: var(--text-muted);
   font-size: var(--text-caption);
 }
-.type-preview p { font-size: var(--text-prose); }
+.type-preview p { font-size: var(--text-prose); color: var(--text-secondary); }
+@media (height < 640px) {
+  .settings-content { padding-block: 24px; gap: 18px; }
+  .settings-rows > div { padding: 10px 14px; }
+  .settings-content section h3 { margin-bottom: 8px; }
+}
 @container (width < 480px) {
   .settings-content { padding-inline: 18px; }
   .settings-options .control { padding-inline: 8px; }

@@ -1,6 +1,7 @@
 import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
 import type { IpcErrorCode } from '../../../../shared/ipc.ts'
 import { type LibraryNotice, useShell } from '../shell/store.ts'
+import { visit } from '../shell/navigation.ts'
 import { loadSavedSelection, saveSelection } from './selectionStorage.ts'
 
 const IMPORT_ERROR_MESSAGES: Partial<Record<IpcErrorCode, string>> = {
@@ -24,13 +25,7 @@ function applySelection(
   clearMessages = true,
 ) {
   useShell.setState((state) => ({
-    view: 'reader',
-    area: undefined,
-    day: undefined,
-    spaceId,
-    documentId,
-    pendingJump: undefined,
-    selectionVersion: state.selectionVersion + 1,
+    ...visit(state, { view: 'reader', spaceId, documentId }),
     ...(clearMessages ? { notice: undefined, actionError: undefined } : {}),
   }))
   persistSelection(spaceId, documentId)
@@ -160,14 +155,8 @@ export async function createSpace(input: {
     return true
   }
   useShell.setState((current) => ({
-    view: 'reader',
-    area: undefined,
-    day: undefined,
+    ...visit(current, { view: 'reader', spaceId: space.id, documentId: undefined }),
     spaces: [...current.spaces, space],
-    spaceId: space.id,
-    documentId: undefined,
-    pendingJump: undefined,
-    selectionVersion: current.selectionVersion + 1,
     mutationVersion: current.mutationVersion + 1,
   }))
   persistSelection(space.id, undefined)
@@ -283,16 +272,10 @@ export async function importPdf(spaceId: string): Promise<void> {
     }
     if (canAutoSelect) {
       useShell.setState((current) => ({
-        view: 'reader',
-        area: undefined,
-        day: undefined,
+        ...visit(current, { view: 'reader', spaceId: document.spaceId, documentId: document.id }),
         documents,
-        spaceId: document.spaceId,
-        documentId: document.id,
-        pendingJump: undefined,
         importing: false,
         notice,
-        selectionVersion: current.selectionVersion + 1,
         mutationVersion: current.mutationVersion + 1,
       }))
       persistSelection(document.spaceId, document.id)

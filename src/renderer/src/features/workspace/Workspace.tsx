@@ -1,16 +1,19 @@
 import {
-  ArrowUpRight, Check, ChevronRight, Circle, CircleCheck, FileText, Layers,
-  NotebookText, Plus, Search, X,
+  ArrowUpRight, Check, ChevronRight, FileText,
+  Plus, Search, X,
 } from 'lucide-react'
-import { Fragment, useDeferredValue, useMemo, useState } from 'react'
+import { Fragment, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { selectDocument } from '../library/actions.ts'
 import { useShell } from '../shell/store.ts'
 import { useToday } from './ContextPane.tsx'
 import { areaIcons } from './WorkspaceNav.tsx'
 import {
-  areaKeys, areas, isComplete, titles, toggleStatus, type Area, type Editor, type Entry,
+  areaKeys, areas, isComplete, titles, type Area, type Editor, type Entry,
 } from './entries.ts'
+import { EntryRow } from './EntryRow.tsx'
+import { Sketch } from './Sketch.tsx'
+import { Today } from './Today.tsx'
 import type { useEntries } from './useEntries.ts'
 
 const prompts: Record<Area, [string, string, string]> = {
@@ -25,58 +28,25 @@ function edit(editor: Editor) {
   useShell.setState({ editor })
 }
 
-function EntryRow({ entry }: { entry: Entry }) {
-  const { card, area, kind, day } = entry
-  const [failed, setFailed] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const completed = isComplete(card)
-  async function toggle() {
-    if (busy) return
-    setBusy(true)
-    setFailed(false)
-    try {
-      const result = await window.sova.invoke('cards.update', {
-        cardId: card.id, tags: toggleStatus(card),
-      })
-      if (!result.ok) throw new Error()
-      useShell.getState().bumpCardsVersion()
-    } catch {
-      setFailed(true)
-    } finally {
-      setBusy(false)
-    }
-  }
-  const Icon = kind === 'knowledge' ? Layers : NotebookText
-  return (
-    <div className="entry-row" data-complete={completed}>
-      {kind === 'goal' ? (
-        <button className="control icon-button" disabled={busy} aria-pressed={completed}
-          aria-label={(completed ? '重新开启 ' : '完成 ') + card.title}
-          onClick={() => void toggle()}>
-          {completed ? <CircleCheck /> : <Circle />}
-        </button>
-      ) : <Icon />}
-      <button className="control entry-open" onClick={() => edit(entry)} title={card.title}>
-        <span className="truncate">{card.title}</span>
-        {area && <small>{areas[area]}</small>}
-        {kind !== 'goal' && day && (
-          <time dateTime={day} title={day}>
-            {(day.startsWith(String(new Date().getFullYear())) ? day.slice(5) : day).replaceAll('-', '/')}
-          </time>
-        )}
-      </button>
-      {failed && <span role="alert">更新失败，请重试</span>}
-    </div>
-  )
-}
-
 const pageSize = 20
 
-function List({ entries, empty, byMonth }: { entries: Entry[]; empty: string; byMonth?: boolean }) {
-  const [page, setPage] = useState(0)
+function List({ entries, empty, byMonth, art }: {
+  entries: Entry[]
+  empty: string
+  byMonth?: boolean
+  art?: 'plane' | 'book' | 'sunrise'
+}) {
+  const page = useShell((s) => s.listPage)
+  function setPage(listPage: number) {
+    useShell.setState({ listPage, scrollTop: 0 })
+  }
   const last = Math.max(0, Math.ceil(entries.length / pageSize) - 1)
   const index = Math.min(page, last)
-  if (!entries.length) return <p className="workspace-quiet">{empty}</p>
+  if (!entries.length) return (
+    <p className={art ? 'collection-empty' : 'workspace-quiet'}>
+      {art && <Sketch kind={art} />}{empty}
+    </p>
+  )
   const visible = entries.slice(index * pageSize, (index + 1) * pageSize)
   return (
     <>
@@ -121,7 +91,7 @@ function Templates({ area }: { area?: Area }) {
 }
 
 function Lookup({ entries }: { entries: Entry[] }) {
-  const [input, setInput] = useState('')
+  const input = useShell((s) => s.query)
   const term = useDeferredValue(input.trim().toLowerCase())
   const docs = useShell((s) => s.documents)
   const matches = useMemo(() => {
@@ -137,7 +107,7 @@ function Lookup({ entries }: { entries: Entry[] }) {
       <label className="workspace-search">
         <Search />
         <input autoFocus type="search" aria-label="搜索工作区" placeholder="搜索目标、记录、知识卡片和文档标题"
-          value={input} onChange={(event) => setInput(event.target.value)} />
+          value={input} onChange={(event) => useShell.setState({ query: event.target.value, listPage: 0, scrollTop: 0 })} />
       </label>
       <h2>资料</h2>
       {matches.files.slice(0, 10).map((doc) => (
@@ -154,12 +124,28 @@ function Lookup({ entries }: { entries: Entry[] }) {
 }
 
 export function Workspace({ data }: { data: ReturnType<typeof useEntries> }) {
+  const { failed, loading } = data
+  const view = useShell((s) => s.view)
+  const today = useToday()
+  const scroller = useRef<HTMLElement>(null)
+  const page = useShell((s) => s.listPage)
+  useLayoutEffect(() => {
+    if (scroller.current && !loading && !failed) scroller.current.scrollTop = useShell.getState().scrollTop
+  }, [loading, failed, page])
+  return (
+    <section className="workspace-scroll" ref={scroller}
+      onScroll={(event) => useShell.setState({ scrollTop: event.currentTarget.scrollTop })}>
+      {view === 'today' ? <Today data={data} date={today} /> : <Collection data={data} today={today} />}
+    </section>
+  )
+}
+
+function Collection({ data, today }: { data: ReturnType<typeof useEntries>; today: Date }) {
   const { entries, failed, loading, retry } = data
   const view = useShell((s) => s.view)
   const area = useShell((s) => s.area)
   const day = useShell((s) => s.day)
   const navigate = useShell((s) => s.navigate)
-  const today = useToday()
   const finished = view === 'completed'
   const overview = view === 'overview'
   const goals = entries.filter((entry) => entry.kind === 'goal')
@@ -170,7 +156,6 @@ export function Workspace({ data }: { data: ReturnType<typeof useEntries> }) {
   })
   const kind = view === 'goals' || finished ? 'goal' : view === 'knowledge' ? 'knowledge' : 'journal'
   return (
-    <section className="workspace-scroll">
       <div className="workspace-page">
         <header className="page-heading">
           <div>
@@ -235,11 +220,12 @@ export function Workspace({ data }: { data: ReturnType<typeof useEntries> }) {
                   <Button aria-pressed={!finished} onClick={() => navigate('goals', area)}>进行中 {active.length}</Button>
                   <Button aria-pressed={finished} onClick={() => navigate('completed', area)}>已完成 {goals.length - active.length}</Button>
                 </div>
-                <List key={String(finished)} entries={finished ? goals.filter(({ card }) => isComplete(card)) : active}
+                <List key={String(finished)} art="plane" entries={finished ? goals.filter(({ card }) => isComplete(card)) : active}
                   empty={finished ? '还没有已完成的目标' : '没有进行中的目标'} />
               </>
             ) : (
               <List byMonth={view === 'journal' && !day}
+                art={view === 'knowledge' ? 'book' : 'sunrise'}
                 entries={day ? entries.filter((entry) => entry.day === day)
                   : view === 'knowledge' ? entries.filter((entry) => entry.kind === 'knowledge') : records}
                 empty={day ? '当天没有创建记录或目标' : view === 'knowledge'
@@ -251,6 +237,5 @@ export function Workspace({ data }: { data: ReturnType<typeof useEntries> }) {
           </>
         )}
       </div>
-    </section>
   )
 }

@@ -1,5 +1,5 @@
 import type { IpcMain, WebContents } from 'electron'
-import { type AgentHost, createAgentHost } from '../../agent-host/index.ts'
+import { type AgentHost, createAgentHost } from '../../agent-host/host.ts'
 import { IPC_INVOKE_CHANNELS, type IpcInvokeChannel } from '../../shared/ipc.ts'
 import type { StorageService } from '../storage/client.ts'
 import { createAgent } from './agent.ts'

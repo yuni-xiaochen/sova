@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { Cpu, Keyboard, Palette, X } from 'lucide-react'
+import { Check, Cpu, Keyboard, Palette, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { changeTheme, useShell } from './store.ts'
@@ -25,17 +25,46 @@ export function restoreSize() {
   }
 }
 
-function Options<T extends string>({ label, options, value, onChange }: {
-  label: string
-  options: Record<T, string>
-  value: T
-  onChange: (key: T) => void
-}) {
+function ThemeSample({ mode }: { mode: 'light' | 'dark' }) {
   return (
-    <div className="settings-options" role="group" aria-label={label}>
-      {(Object.keys(options) as T[]).map((key) => (
-        <Button key={key} aria-pressed={value === key} onClick={() => onChange(key)}>
-          {options[key]}
+    <svg data-theme={mode} viewBox="0 0 172 88" fill="var(--bg-sidebar)" aria-hidden="true">
+      <path d="M0 0H172V88H0Z" />
+      <g fill="var(--text-faint)">
+        <circle cx="10" cy="9" r="2" /><circle cx="17" cy="9" r="2" /><circle cx="24" cy="9" r="2" />
+      </g>
+      <rect x="6" y="19" width="36" height="9" rx="3" fill="var(--bg-selected)" />
+      <g fill="var(--bg-app)" stroke="var(--border-subtle)">
+        <rect x="48" y="18" width="78" height="64" rx="5" />
+        <rect x="131" y="18" width="35" height="30" rx="5" fill="var(--bg-inspector)" />
+        <rect x="131" y="53" width="35" height="29" rx="5" fill="var(--bg-inspector)" />
+      </g>
+      <path stroke="var(--text-faint)" strokeLinecap="round" strokeWidth="2.5"
+        d="M11 24H30M11 35H34M11 45H26M11 55H32M59 53H96M59 62H108M59 71H90M139 61H157M139 68H150" opacity=".55" />
+      <path stroke="var(--text-primary)" strokeLinecap="round" strokeWidth="4" d="M60 31H76" />
+      <g fill="var(--accent)">
+        <rect x="58" y="38" width="17" height="5" rx="2" />
+        <circle cx="150" cy="33" r="4" />
+      </g>
+      <circle cx="108" cy="32" r="8" fill="var(--campus-sun)" />
+      <path d="M87 42H117M90 40V34H99V26H104V34H114V40" fill="none" stroke="var(--campus-ink)" />
+    </svg>
+  )
+}
+
+function ThemePicker() {
+  const theme = useShell((s) => s.theme)
+  return (
+    <div className="theme-picker" role="group" aria-label="颜色模式">
+      {(Object.keys(themes) as (keyof typeof themes)[]).map((mode) => (
+        <Button key={mode} aria-pressed={mode === theme} onClick={() => void changeTheme(mode)}>
+          <span className="theme-preview">
+            {mode !== 'dark' && <ThemeSample mode="light" />}
+            {mode !== 'light' && <ThemeSample mode="dark" />}
+          </span>
+          <span className="theme-label">
+            {themes[mode]}
+            {mode === theme && <Check aria-hidden="true" />}
+          </span>
         </Button>
       ))}
     </div>
@@ -43,7 +72,6 @@ function Options<T extends string>({ label, options, value, onChange }: {
 }
 
 function Appearance() {
-  const theme = useShell((s) => s.theme)
   const themeError = useShell((s) => s.themeError)
   const [size, setSize] = useState<Size>(() => (document.documentElement.dataset.size as Size) || 'normal')
   const [failed, setFailed] = useState(false)
@@ -60,13 +88,8 @@ function Appearance() {
   return (
     <>
       <section>
-        <h3>主题</h3>
-        <div className="settings-rows">
-          <div>
-            <span>颜色模式</span>
-            <Options label="颜色模式" options={themes} value={theme} onChange={(mode) => void changeTheme(mode)} />
-          </div>
-        </div>
+        <h3>颜色模式</h3>
+        <ThemePicker />
         {themeError && <p role="alert">主题设置失败，请重试。</p>}
       </section>
       <section>
@@ -74,7 +97,11 @@ function Appearance() {
         <div className="settings-rows">
           <div>
             <span>界面字号</span>
-            <Options label="界面字号" options={sizes} value={size} onChange={resize} />
+            <div className="settings-options" role="group" aria-label="界面字号">
+              {(Object.keys(sizes) as Size[]).map((key) => (
+                <Button key={key} aria-pressed={key === size} onClick={() => resize(key)}>{sizes[key]}</Button>
+              ))}
+            </div>
           </div>
           <div className="type-preview">
             <span>正文预览</span>
@@ -95,6 +122,8 @@ function Shortcuts() {
       <div className="settings-rows">
         {[
           ['搜索工作区', mod + ' K'],
+          ['记一件事', mod + ' N'],
+          ['后退 / 前进', 'Alt ← / →'],
           ['展开或折叠左栏', mod + ' B'],
           ['展开或折叠右栏', mod + ' Shift B'],
           ['关闭对话框', 'Esc'],

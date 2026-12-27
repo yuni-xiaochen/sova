@@ -95,7 +95,8 @@ h1 {
   cursor: pointer;
   font-size: var(--text-ui);
   transition:
-    background-color var(--duration-fast),
+    color var(--duration-fast) var(--ease-out-quart),
+    background-color var(--duration-fast) var(--ease-out-quart),
     transform var(--duration-instant);
 }
 :where(.control):enabled:hover,
@@ -202,7 +203,7 @@ select.field {
   container: sidebar / inline-size;
 }
 .reader {
-  container: reader / inline-size;
+  container: reader / size;
   margin: var(--workspace-inset) 0;
   height: calc(100% - 2 * var(--workspace-inset));
   overflow: clip;
@@ -211,7 +212,7 @@ select.field {
   box-shadow: var(--ring-subtle);
 }
 .inspector {
-  container: inspector / inline-size;
+  container: inspector / size;
 }
 .toolbar {
   display: flex;
