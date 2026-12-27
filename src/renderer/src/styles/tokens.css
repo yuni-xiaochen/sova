@@ -47,6 +47,15 @@
   --campus-ink: #777c96;
   --campus-wash: #e7e9f1;
   --campus-sun: #e1e5ff;
+  --campus-sky: rgb(136 148 217 / 11%);
+  --sketch-fill: #e9ecf9;
+  --sketch-ink: #5e6787;
+  --bg-inspector: var(--bg-app);
+  --bg-current: rgb(33 37 56 / 7%);
+  --hairline-inset: inset 0 0 0 var(--hairline) var(--border-default);
+  --ring-choice: inset 0 0 0 2px var(--accent);
+  --ring-choice-hover: inset 0 0 0 var(--hairline) var(--border-strong);
+  --shadow-action: inset 0 1px rgb(255 255 255 / 12%), 0 1px 3px rgb(12 16 31 / 12%);
 
   /* Semantic status colors */
   --attention: #d97706;
@@ -124,7 +133,9 @@
   --text-title: 22px;
   --text-welcome: 26px;
   --text-page: 25px;
-  --text-today: 34px;
+  --text-today: 38px;
+  --text-subhead: 16px;
+  --text-wordmark: 19px;
   --text-section: 15px;
   --text-markdown-h1: 1.25em;
   --text-markdown-h2: 1.15em;
@@ -148,6 +159,8 @@
 }
 
 :root[data-size='large'] {
+  --text-section: 16px;
+  --text-subhead: 17px;
   --text-ui: 14px;
   --text-prose: 15px;
   --text-caption: 13px;
@@ -155,6 +168,8 @@
 }
 
 :root[data-size='larger'] {
+  --text-section: 17px;
+  --text-subhead: 18px;
   --text-ui: 15px;
   --text-prose: 16px;
   --text-caption: 14px;
@@ -199,6 +214,12 @@
   --campus-ink: #979ebd;
   --campus-wash: #292d3c;
   --campus-sun: #3b405f;
+  --campus-sky: rgb(106 120 198 / 12%);
+  --sketch-fill: #31374d;
+  --sketch-ink: #b6bfdf;
+  --bg-inspector: var(--bg-surface);
+  --bg-current: rgb(236 237 247 / 10%);
+  --shadow-action: inset 0 1px rgb(255 255 255 / 22%), 0 2px 4px rgb(0 0 0 / 20%);
   --shadow-primary: inset 0 1px 0 rgb(255 255 255 / 18%), 0 2px 5px rgb(0 0 0 / 28%);
 
   --attention: #f59e0b;

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button, IconButton } from '../../components/ui/Button.tsx'
 import { selectDocument } from '../library/actions.ts'
 import { useShell } from '../shell/store.ts'
+import { Sketch } from './Sketch.tsx'
 import { areas, localDay, monthDays, type Entry } from './entries.ts'
 
 export function useToday() {
@@ -36,7 +37,7 @@ function Calendar({ entries }: { entries: Entry[] }) {
   const year = cursor.getFullYear()
   const marked = useMemo(() => new Set(entries.map((item) => item.day)), [entries])
   return (
-    <section className="context-block" aria-label="记录日历">
+    <section className="context-block record-calendar" aria-label="记录日历">
       <header>
         <strong>{year} 年 {month + 1} 月</strong>
         <span className="flex-1" />
@@ -72,7 +73,7 @@ function Calendar({ entries }: { entries: Entry[] }) {
           )
         })}
       </div>
-      <p><CalendarDays />选择日期回看当天创建的内容</p>
+      <p><CalendarDays />选择日期，回看记录</p>
     </section>
   )
 }
@@ -105,7 +106,7 @@ export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace:
           {focus.area && <p>{areas[focus.area]}</p>}
         </section>
       )}
-      <section className="context-block">
+      <section className="context-block recent-files">
         <header><strong>最近资料</strong></header>
         {status === 'loading' ? <div className="skeleton" /> : status === 'error' ? (
           <p role="alert">资料暂时不可用</p>
@@ -115,7 +116,10 @@ export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace:
             <span className="ml-auto shrink-0 text-caption">{doc.lastReadPage} / {doc.pageCount}</span>
           </Button>
         )) : (
-          <p>导入的讲义、论文和简历会显示在这里。</p>
+          <div className="recent-empty">
+            <Sketch kind="folder" />
+            <p>导入的讲义、论文和简历会显示在这里。</p>
+          </div>
         )}
         {status === 'ready' && (
           <Button className="context-add" disabled={creating} onClick={newSpace}>

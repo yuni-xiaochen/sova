@@ -82,7 +82,7 @@ function FieldNotes() {
     <>
       <figure className="sample-sketch">
         <Campus />
-        <figcaption>摄影社手记　·　图书馆到宿舍，19:00 – 19:30</figcaption>
+        <figcaption><Camera />摄影社手记　·　图书馆到宿舍，19:00 – 19:30</figcaption>
       </figure>
       <Observations />
       <p className="sample-quote">“也许大家更喜欢有灯的路？下次下雨的时候再来看看。”</p>
@@ -207,7 +207,9 @@ export function FourYears({ onRecord }: { onRecord: () => void }) {
         {years.map((id) => (
           <button className="control" key={id} aria-current={id === chapter ? 'step' : undefined}
             onClick={() => dispatch({ type: 'go', chapter: id })}>
-            <strong>{chapters[id].year}</strong><span>{chapters[id].name}</span>
+            <strong>{chapters[id].year}</strong>
+            <time dateTime={chapters[id].date.slice(0, 4)} aria-hidden="true">{chapters[id].date.slice(0, 4)}</time>
+            <span>{chapters[id].name}</span>
           </button>
         ))}
         <p>虚构故事，可自由切换学年。</p>
@@ -220,7 +222,7 @@ export function FourYears({ onRecord }: { onRecord: () => void }) {
           <Button className="ml-auto" onClick={() => dispatch({ type: 'reset' })}><RotateCcw />重置</Button>
         </header>
         <article className="workspace-scroll chapter" key={chapter}>
-          <time dateTime={item.date}>{item.year}　/　{sampleDate(item.date).toLocaleDateString('zh-CN', {
+          <time dateTime={item.date}><span>{item.year}</span>{sampleDate(item.date).toLocaleDateString('zh-CN', {
             year: 'numeric', month: 'long', day: 'numeric',
           })}</time>
           <h1 tabIndex={-1} ref={heading}>{item.title}</h1>

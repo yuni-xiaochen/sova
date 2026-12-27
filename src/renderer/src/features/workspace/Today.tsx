@@ -1,27 +1,25 @@
-import {
-  ArrowRight, ArrowUpRight, BookOpen, ChevronRight, Compass, Feather, Leaf, MessagesSquare,
-  Plus, RefreshCw, Route, SquarePen, Sun, Telescope,
-} from 'lucide-react'
+import { ArrowRight, ArrowUpRight, BookOpen, ChevronRight, Plus, RefreshCw, Route, SquarePen } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { loadLibrary, selectDocument } from '../library/actions.ts'
 import { useShell } from '../shell/store.ts'
 import { Campus } from './Campus.tsx'
 import { EntryRow } from './EntryRow.tsx'
+import { Sketch } from './Sketch.tsx'
 import { localDay } from './entries.ts'
 import { todaySummary } from './todaySummary.ts'
 import type { useEntries } from './useEntries.ts'
 
 const questions = [
   [
-    [Leaf, '校园生活', '今天哪一刻，你想在毕业时再想起？'],
-    [Compass, '兴趣探索', '这学期，有什么一直想试的事？'],
-    [MessagesSquare, '团队合作', '最近一次合作，你负责了哪一部分？'],
+    ['camera', '校园生活', '今天哪一刻，你想在毕业时再想起？'],
+    ['compass', '兴趣探索', '这学期，有什么一直想试的事？'],
+    ['conversation', '团队合作', '最近一次合作，你负责了哪一部分？'],
   ],
   [
-    [Sun, '日常片段', '今天有什么意料之外的小收获？'],
-    [Telescope, '未来方向', '如果能跟着一个人工作一天，你会选谁？'],
-    [Feather, '学习心得', '最近弄懂的一个问题，你会怎么讲给朋友听？'],
+    ['sunrise', '日常片段', '今天有什么意料之外的小收获？'],
+    ['plane', '未来方向', '如果能跟着一个人工作一天，你会选谁？'],
+    ['book', '学习心得', '最近弄懂的一个问题，你会怎么讲给朋友听？'],
   ],
 ] as const
 
@@ -33,10 +31,10 @@ function Inspirations() {
         <h2>记录灵感</h2>
         <Button onClick={() => setIndex((index + 1) % questions.length)}><RefreshCw />换一组</Button>
       </header>
-      {questions[index].map(([Icon, label, question]) => (
+      {questions[index].map(([art, label, question]) => (
         <button className="control prompt-line" key={label}
           onClick={() => useShell.setState({ editor: { kind: 'journal', template: question + '\n\n' } })}>
-          <Icon /><strong>{label}</strong><span>{question}</span><ArrowUpRight />
+          <Sketch kind={art} /><strong>{label}</strong><span>{question}</span><ArrowUpRight />
         </button>
       ))}
     </section>
@@ -60,7 +58,7 @@ export function Today({ data, date }: { data: ReturnType<typeof useEntries>; dat
         <Campus />
         <div>
           <time dateTime={day}>
-            {date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })}
+            {date.getFullYear()} 年 {date.getMonth() + 1} 月 {date.getDate()} 日
             <span>{date.toLocaleDateString('zh-CN', { weekday: 'long' })}</span>
           </time>
           <h1>今天</h1>
@@ -107,6 +105,7 @@ export function Today({ data, date }: { data: ReturnType<typeof useEntries>; dat
                   <strong className="truncate">{doc.title}</strong>
                   <span>第 {doc.lastReadPage} / {doc.pageCount} 页</span>
                   <ArrowRight />
+                  <progress aria-hidden="true" value={doc.lastReadPage} max={doc.pageCount} />
                 </button>
               ) : previous && <EntryRow entry={previous} />}
             </section>

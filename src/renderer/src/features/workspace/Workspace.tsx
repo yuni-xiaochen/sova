@@ -12,6 +12,7 @@ import {
   areaKeys, areas, isComplete, titles, type Area, type Editor, type Entry,
 } from './entries.ts'
 import { EntryRow } from './EntryRow.tsx'
+import { Sketch } from './Sketch.tsx'
 import { Today } from './Today.tsx'
 import type { useEntries } from './useEntries.ts'
 
@@ -29,14 +30,23 @@ function edit(editor: Editor) {
 
 const pageSize = 20
 
-function List({ entries, empty, byMonth }: { entries: Entry[]; empty: string; byMonth?: boolean }) {
+function List({ entries, empty, byMonth, art }: {
+  entries: Entry[]
+  empty: string
+  byMonth?: boolean
+  art?: 'plane' | 'book' | 'sunrise'
+}) {
   const page = useShell((s) => s.listPage)
   function setPage(listPage: number) {
     useShell.setState({ listPage, scrollTop: 0 })
   }
   const last = Math.max(0, Math.ceil(entries.length / pageSize) - 1)
   const index = Math.min(page, last)
-  if (!entries.length) return <p className="workspace-quiet">{empty}</p>
+  if (!entries.length) return (
+    <p className={art ? 'collection-empty' : 'workspace-quiet'}>
+      {art && <Sketch kind={art} />}{empty}
+    </p>
+  )
   const visible = entries.slice(index * pageSize, (index + 1) * pageSize)
   return (
     <>
@@ -210,11 +220,12 @@ function Collection({ data, today }: { data: ReturnType<typeof useEntries>; toda
                   <Button aria-pressed={!finished} onClick={() => navigate('goals', area)}>进行中 {active.length}</Button>
                   <Button aria-pressed={finished} onClick={() => navigate('completed', area)}>已完成 {goals.length - active.length}</Button>
                 </div>
-                <List key={String(finished)} entries={finished ? goals.filter(({ card }) => isComplete(card)) : active}
+                <List key={String(finished)} art="plane" entries={finished ? goals.filter(({ card }) => isComplete(card)) : active}
                   empty={finished ? '还没有已完成的目标' : '没有进行中的目标'} />
               </>
             ) : (
               <List byMonth={view === 'journal' && !day}
+                art={view === 'knowledge' ? 'book' : 'sunrise'}
                 entries={day ? entries.filter((entry) => entry.day === day)
                   : view === 'knowledge' ? entries.filter((entry) => entry.kind === 'knowledge') : records}
                 empty={day ? '当天没有创建记录或目标' : view === 'knowledge'

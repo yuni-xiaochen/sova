@@ -109,6 +109,9 @@ export function WorkbenchShell() {
   return (
     <Tooltip.Provider delay={350}>
       <div className="desktop">
+        <div className="window-toolbar">
+          <WorkspaceHeader toggleLeft={() => toggle(left)} toggleRight={() => toggle(right)} />
+        </div>
         <ActivityRail />
         <Group
           className="workbench"
@@ -143,7 +146,6 @@ export function WorkbenchShell() {
           <Separator className="divider" aria-label="调整左栏宽度" />
           <Panel id="reader" minSize="35%" defaultSize={initiallyNarrow ? '82%' : '57%'}>
             <main className="pane reader">
-              <WorkspaceHeader toggleLeft={() => toggle(left)} toggleRight={() => toggle(right)} />
               {reading ? (
                 <ReaderPane toggleLeft={() => toggle(left)} />
               ) : (

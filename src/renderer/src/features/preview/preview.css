@@ -13,7 +13,7 @@
   gap: 8px;
 }
 .experience-bar {
-  padding: 0 16px 0 20px;
+  padding: 0 16px 0 calc((var(--rail-width) - var(--icon-brand)) / 2);
   height: var(--toolbar-height);
   flex: none;
 }
@@ -27,8 +27,8 @@
 .experience-bar h2 .lucide { color: var(--accent); }
 .experience-bar .control {
   margin-left: auto;
-  background: var(--bg-surface);
-  box-shadow: var(--ring-card);
+  background: var(--bg-inspector);
+  box-shadow: var(--hairline-inset);
 }
 .experience-bar .control:hover { background: var(--bg-hover); }
 .journey {
@@ -40,66 +40,78 @@
 }
 .journey-years {
   overflow-y: auto;
-  padding: 22px 12px;
+  padding: 26px 14px;
 }
 .journey-years h2 {
-  padding-inline: 10px;
-  margin-bottom: 20px;
+  margin: 0 12px 24px;
   font-weight: var(--weight-semibold);
-  font-size: var(--text-section);
+  font-size: var(--text-subhead);
 }
 .journey-years p {
-  margin: 26px 10px;
+  margin: 20px 12px;
   font-size: var(--text-caption);
   color: var(--text-muted);
   line-height: var(--leading-prose);
+  text-wrap: pretty;
 }
 .journey-years .control {
   position: relative;
   width: 100%;
   display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
   gap: 4px;
   text-align: left;
-  padding: 12px 6px 12px 36px;
+  padding: 14px 14px 14px 40px;
   height: auto;
   margin-bottom: 6px;
+  border-radius: var(--radius-card);
   line-height: var(--leading-prose);
 }
-.journey-years .control span {
+.journey-years .control strong { font-size: var(--text-prose); }
+.journey-years .control time {
+  color: var(--text-muted);
   font-size: var(--text-caption);
+  letter-spacing: .025em;
+}
+.journey-years .control span {
+  grid-column: 1 / -1;
   color: var(--text-muted);
 }
 .journey-years .control::before {
   content: '';
   position: absolute;
-  left: 14px;
-  top: 19px;
-  width: 8px;
-  height: 8px;
+  left: 15px;
+  top: 21px;
+  width: 9px;
+  height: 9px;
   border-radius: var(--radius-pill);
   box-shadow: var(--ring-strong);
+  background: var(--bg-inspector);
 }
 .journey-years .control:not(:last-of-type)::after {
   content: '';
   position: absolute;
-  top: 32px;
-  bottom: -20px;
-  left: 18px;
+  top: 35px;
+  bottom: -22px;
+  left: 19px;
   width: var(--hairline);
   background: var(--border-default);
 }
 .journey-years .control[aria-current] {
-  background: var(--bg-selected);
+  background: var(--bg-current);
   color: var(--text-primary);
 }
+.journey-years .control[aria-current] span { color: var(--text-secondary); }
 .journey-years .control[aria-current]::before {
   background: var(--accent);
   box-shadow: var(--ring-focus);
 }
+.journey .workspace-header > strong { margin-left: 8px; }
 .chapter {
   margin-inline: auto;
-  width: min(100%, 880px);
-  padding: clamp(28px, 6cqi, 58px) clamp(26px, 7cqi, 68px) 32px;
+  width: min(100%, 860px);
+  padding: clamp(26px, 5.25cqi, 52px) clamp(24px, 7cqi, 68px) 32px;
   line-height: var(--leading-prose);
   font-size: var(--text-prose);
 }
@@ -107,15 +119,29 @@
   font-size: var(--text-caption);
   color: var(--text-muted);
 }
+.chapter > time {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--text-ui);
+}
+.chapter > time > span {
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+  padding-right: 12px;
+  box-shadow: var(--line-right);
+}
 .chapter h1 {
-  margin-block: 6px 14px;
-  font-size: var(--text-page);
+  margin-block: 9px 12px;
+  font-size: var(--text-welcome);
+  line-height: 1.4;
   letter-spacing: -.03em;
   outline: none;
 }
 .chapter h3 {
   font-weight: var(--weight-semibold);
-  margin: 24px 0 8px;
+  margin: 26px 0 10px;
+  font-size: var(--text-section);
 }
 .chapter p {
   color: var(--text-secondary);
@@ -124,11 +150,29 @@
 .sample-sketch {
   display: grid;
   justify-items: center;
-  text-align: center;
-  margin: 24px 0 12px;
+  margin: 22px 0 12px;
+  padding: 14px 12px 16px;
+  background: radial-gradient(ellipse at 66% 20%, var(--campus-sky), transparent 68%), var(--bg-surface);
+  border-radius: var(--surface-radius);
 }
-.sample-sketch .campus { width: min(100%, 470px); }
-.sample-sketch figcaption { padding-top: 8px; }
+.sample-sketch .campus {
+  width: min(94%, 418px);
+  position: relative;
+  right: min(4%, 20px);
+}
+.sample-sketch figcaption {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  padding-top: 6px;
+  text-align: center;
+  text-wrap: balance;
+}
+.sample-sketch figcaption .lucide {
+  width: var(--icon-small);
+  height: var(--icon-small);
+}
 .observations > div {
   display: flex;
   gap: 16px;
@@ -153,16 +197,20 @@
   background: var(--campus-ink);
   border-radius: inherit;
 }
-.sample-quote { margin-top: 20px; }
+.sample-quote {
+  padding: 2px 0 2px 14px;
+  margin-top: 20px;
+  box-shadow: inset 2px 0 var(--campus-ink);
+}
 .chapter footer {
-  padding-top: 30px;
+  padding-top: 26px;
   display: flex;
   justify-content: end;
 }
 .artifact {
   margin-top: 28px;
   border-radius: var(--surface-radius);
-  box-shadow: var(--ring-card);
+  box-shadow: var(--ring-subtle);
   background: var(--bg-surface);
 }
 .artifact-title, .sample-task, .sample-paths {
@@ -178,16 +226,19 @@
   border-radius: inherit;
 }
 .artifact-title .lucide:first-child {
+  color: var(--sketch-ink);
   width: var(--icon-large);
   height: var(--icon-large);
 }
-.artifact-title span { flex: 1; }
+.artifact-title span { flex: 1; min-width: 0; }
 .artifact-title strong {
   display: block;
   color: var(--text-primary);
   font-size: var(--text-prose);
 }
 .artifact-title small {
+  display: block;
+  margin-top: 3px;
   color: var(--text-muted);
   font-size: var(--text-caption);
 }
@@ -222,19 +273,31 @@
   width: var(--icon-small);
   color: var(--text-muted);
 }
-.context-block .sample-source { width: 100%; padding-inline: 0; }
+.context-block .sample-source {
+  width: 100%;
+  padding: 9px 4px;
+}
+.sample-source .lucide:first-child { color: var(--sketch-ink); }
+.context-block .sample-source .lucide:last-child { margin-left: auto; }
+.sample-calendar header time { font-size: var(--text-ui); }
 .context-block .sample-source span { text-wrap: pretty; }
 .sample-calendar .month-grid time {
   display: grid;
   place-content: center;
-  height: var(--control-height);
+  height: var(--nav-height);
   width: 100%;
   max-width: var(--nav-height);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-card);
 }
-.sample-calendar [data-active=true] { background: var(--solid); color: var(--solid-text); }
+.sample-calendar [data-active=true] { background: var(--accent); color: var(--accent-foreground); }
 .sample-calendar [data-due=true] { color: var(--accent); background: var(--accent-soft); box-shadow: var(--ring-focus); }
-.sample-event { margin-top: 14px; color: var(--accent); }
+.sample-event {
+  margin-top: 16px;
+  padding: 10px 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  width: 100%;
+}
 .sample-event time { display: block; font-size: var(--text-caption); }
 .sample-paths {
   margin-top: 24px;
@@ -253,7 +316,7 @@
 .sample-task {
   text-align: left;
   line-height: var(--leading-prose);
-  min-height: 42px;
+  min-height: 48px;
   height: auto;
   width: 100%;
   gap: 10px;
@@ -282,6 +345,15 @@
   user-select: text;
 }
 .journey .control:enabled:active { transform: none; }
+@media (height < 690px) {
+  .journey-years { padding: 16px 10px; }
+  .journey-years h2 { margin-bottom: 12px; }
+  .journey-years p { margin-block: 14px; }
+  .chapter { padding-block: 20px; }
+  .chapter > .sample-sketch { margin-block: 12px 4px; padding-block: 8px; }
+  .sample-sketch .campus { width: min(80%, 270px); }
+  .journey .observations > div { padding-block: 7px; }
+}
 @container reader (width < 550px) {
   .chapter { padding: 20px 24px; }
   .chapter h1 { font-size: var(--text-title); }
@@ -290,7 +362,7 @@
   .sample-task { gap: 6px; }
   .chapter footer { padding-top: 18px; }
 }
-@container inspector (width < 290px) {
+@container inspector (width < 295px) or (height < 610px) {
   .sample-calendar .month-grid time { height: var(--row-height); font-size: var(--text-caption); }
   .context-block .sample-source { font-size: var(--text-caption); gap: 5px; }
   .context-block .sample-source .lucide:last-child { display: none; }

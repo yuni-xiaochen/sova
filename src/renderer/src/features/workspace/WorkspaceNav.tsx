@@ -5,6 +5,7 @@ import {
   Settings, SquarePen, Sun, Target, type LucideIcon,
 } from 'lucide-react'
 import { Button, IconButton } from '../../components/ui/Button.tsx'
+import { Owl } from '../../components/ui/Owl.tsx'
 import { changeTheme, selectedDocument, useShell } from '../shell/store.ts'
 import { findVisit } from '../shell/navigation.ts'
 import { areaKeys, areas, titles, type Area } from './entries.ts'
@@ -112,14 +113,18 @@ export function WorkspaceHeader({ toggleLeft, toggleRight }: {
   const move = useShell((s) => s.move)
   return (
     <>
-      <header className="workspace-header">
+      <header className="workspace-header" aria-label="工作台工具栏">
+        <div className="brand-header">
+          <Owl />
+          <strong className="brand">sova</strong>
+        </div>
         <IconButton label={left ? '展开左栏' : '折叠左栏'} aria-expanded={!left} onClick={toggleLeft}>
           <PanelLeft />
         </IconButton>
         <IconButton label="后退" disabled={!back} onClick={() => move('back')}><ChevronLeft /></IconButton>
         <IconButton label="前进" disabled={!forward} onClick={() => move('forward')}><ChevronRight /></IconButton>
         <span className="workspace-crumb">个人工作区</span>
-        <span className="workspace-crumb" aria-hidden="true">/</span>
+        <ChevronRight className="crumb-chevron" aria-hidden="true" />
         {view === 'reader' ? <ReadingTitle /> : (
           <strong className="truncate">{area ? areas[area] : titles[view]}</strong>
         )}

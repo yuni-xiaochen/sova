@@ -221,6 +221,9 @@ it('guides the first launch from a collapsed library through space creation to P
   const create = await screen.findByRole('button', { name: '创建第一个空间' })
   fireEvent.click(screen.getByRole('button', { name: '折叠左栏' }))
   await screen.findByRole('button', { name: '展开左栏' })
+  const toolbar = screen.getByRole('banner', { name: '工作台工具栏' })
+  expect(toolbar).toHaveTextContent('sova')
+  expect(toolbar).toContainElement(screen.getByRole('button', { name: '搜索' }))
   fireEvent.click(create)
   await screen.findByRole('button', { name: '折叠左栏' })
   const input = screen.getByLabelText('空间名称')
@@ -234,7 +237,7 @@ it('guides the first launch from a collapsed library through space creation to P
 it('renders the three panes, course and document progress from IPC', async () => {
   await renderShell()
   expect(screen.getByRole('complementary', { name: '空间导航' })).toHaveTextContent('数学课')
-  expect(screen.getByRole('main')).toHaveTextContent('2 / 8 页')
+  expect(screen.getByRole('banner', { name: '工作台工具栏' })).toHaveTextContent('2 / 8 页')
   expect(screen.getByRole('region', { name: '阅读画布' })).toBeVisible()
   expect(screen.getByRole('complementary', { name: '伴读面板' })).toHaveTextContent('知识卡片')
   expect(invoke).toHaveBeenCalledWith('spaces.list')
@@ -255,7 +258,7 @@ it('restores the saved space and document selection on startup', async () => {
     'aria-pressed',
     'true',
   )
-  expect(screen.getByRole('main')).toHaveTextContent('5 / 36 页')
+  expect(screen.getByRole('banner', { name: '工作台工具栏' })).toHaveTextContent('5 / 36 页')
 })
 
 it('collapses and restores both sides with toolbar and shortcuts', async () => {
@@ -277,6 +280,7 @@ it('persists explicit themes and follows scheme changes only in system mode', as
   fireEvent.click(screen.getByRole('button', { name: '设置' }))
   fireEvent.click(await screen.findByRole('button', { name: '深色' }))
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'))
+  expect(screen.getByRole('button', { name: '深色', pressed: true })).toBeVisible()
   expect(invoke).toHaveBeenCalledWith('settings.update', { theme: 'dark' })
   act(() => {
     scheme.dispatchEvent(new Event('change'))
@@ -284,6 +288,7 @@ it('persists explicit themes and follows scheme changes only in system mode', as
   expect(document.documentElement.dataset.theme).toBe('dark')
   fireEvent.click(screen.getByRole('button', { name: '跟随系统' }))
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe('light'))
+  expect(screen.getByRole('button', { name: '跟随系统', pressed: true })).toBeVisible()
   scheme.matches = true
   act(() => {
     scheme.dispatchEvent(new Event('change'))
@@ -475,7 +480,7 @@ it('restores an exact search and scroll position across document selection and h
   expect(search.isConnected).toBe(false)
   expect(screen.getByLabelText('搜索工作区').closest('.workspace-scroll')!.scrollTop).toBe(82)
   fireEvent.click(screen.getByLabelText('前进'))
-  expect(screen.getByRole('main')).toHaveTextContent('5 / 36 页')
+  expect(screen.getByRole('banner', { name: '工作台工具栏' })).toHaveTextContent('5 / 36 页')
   fireEvent.click(screen.getByLabelText('后退'))
   fireEvent.click(screen.getByLabelText('后退'))
   expect(screen.getByRole('heading', { name: '今天' })).toBeVisible()
