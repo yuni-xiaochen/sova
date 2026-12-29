@@ -2,6 +2,7 @@ import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
 import type { IpcErrorCode } from '../../../../shared/ipc.ts'
 import { type LibraryNotice, useShell } from '../shell/store.ts'
 import { visit } from '../shell/navigation.ts'
+import { organize, useOrganizer } from '../spaces/organizer.ts'
 import { loadSavedSelection, saveSelection } from './selectionStorage.ts'
 
 const IMPORT_ERROR_MESSAGES: Partial<Record<IpcErrorCode, string>> = {
@@ -29,11 +30,20 @@ function applySelection(
     ...(clearMessages ? { notice: undefined, actionError: undefined } : {}),
   }))
   persistSelection(spaceId, documentId)
+  if (spaceId) void organize({ action: 'visit', spaceId, documentId })
+}
+
+export function openSpace(projectId: string) {
+  const state = useShell.getState()
+  if (!state.spaces.some((space) => space.id === projectId)) return
+  useShell.setState({ ...visit(state, { view: 'space', projectId }), actionError: undefined, notice: undefined })
+  void organize({ action: 'visit', spaceId: projectId })
 }
 
 export function selectSpace(spaceId: string) {
-  const first = useShell.getState().documents.find((doc) => doc.spaceId === spaceId)
-  applySelection(spaceId, first?.id)
+  const recent = useOrganizer.getState().data.recent.find((r) => r.spaceId === spaceId)
+  const docs = useShell.getState().documents.filter((doc) => doc.spaceId === spaceId)
+  applySelection(spaceId, (docs.find((doc) => doc.id === recent?.documentId) ?? docs[0])?.id)
 }
 
 export function selectDocument(documentId: string) {
@@ -131,7 +141,8 @@ export async function createSpace(input: {
   name: string
   category: CourseSpace['category']
   semester?: string
-}): Promise<boolean> {
+  semesterId?: string
+}, showHome = false): Promise<boolean> {
   useShell.setState({ actionError: undefined, notice: undefined })
   const name = input.name.trim()
   const semester = input.semester?.trim()
@@ -139,6 +150,7 @@ export async function createSpace(input: {
     name,
     category: input.category,
     ...(semester ? { semester } : {}),
+    ...(input.semesterId ? { semesterId: input.semesterId } : {}),
   })
   if (!response.ok) {
     useShell.setState({
@@ -155,11 +167,13 @@ export async function createSpace(input: {
     return true
   }
   useShell.setState((current) => ({
-    ...visit(current, { view: 'reader', spaceId: space.id, documentId: undefined }),
+    ...visit(current, showHome ? { view: 'space', projectId: space.id, spaceId: current.spaceId ?? space.id }
+      : { view: 'reader', spaceId: space.id, documentId: undefined }),
     spaces: [...current.spaces, space],
     mutationVersion: current.mutationVersion + 1,
   }))
-  persistSelection(space.id, undefined)
+  if (!showHome || !state.spaceId) persistSelection(space.id, undefined)
+  void organize({ action: 'visit', spaceId: space.id })
   return true
 }
 
@@ -203,6 +217,8 @@ export async function deleteSpace(spaceId: string, cascadeDocuments = false): Pr
     mutationVersion: current.mutationVersion + 1,
   }))
   persistSelection(nextSpaceId, nextDocumentId)
+  if (state.projectId === spaceId) useShell.getState().navigate('spaces')
+  void organize()
   return true
 }
 
@@ -231,6 +247,7 @@ export async function deleteDocument(documentId: string): Promise<boolean> {
     mutationVersion: current.mutationVersion + 1,
   }))
   persistSelection(state.spaceId, nextDocumentId)
+  void organize()
   return true
 }
 
@@ -279,6 +296,7 @@ export async function importPdf(spaceId: string): Promise<void> {
         mutationVersion: current.mutationVersion + 1,
       }))
       persistSelection(document.spaceId, document.id)
+      void organize({ action: 'visit', spaceId: document.spaceId, documentId: document.id })
     } else {
       useShell.setState((current) => ({
         documents,

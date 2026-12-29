@@ -23,6 +23,14 @@ it('restores filters, search input, pagination and position without retaining re
   expect(next.calendarMonth).toBe('2026-05')
 })
 
+it('skips a stale empty reader and removed personal spaces after the first space is created', () => {
+  const empty = { ...initial, ...visit(initial, { view: 'reader' }) }
+  const removed = { ...empty, ...visit(empty, { view: 'space', projectId: 'gone' }) }
+  const current = { ...removed, ...visit(removed, { view: 'space', projectId: 'new' }) }
+  const spaces = [{ id: 'new', name: '空间', category: 'career' as const, createdAt: '', updatedAt: '' }]
+  expect(travel({ ...current, documents: [], spaces }, 'back')?.view).toBe('today')
+})
+
 it('skips removed resources, coalesces identical visits and bounds history', () => {
   const reader = { ...initial, ...visit(initial, { view: 'reader', documentId: 'gone' }) }
   const current = { ...reader, ...visit(reader, { view: 'overview' }), documents: [], spaces: [] }

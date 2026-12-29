@@ -20,6 +20,7 @@
     "src/theme-sync.test.ts",
     "src/renderer/src/features/shell/store.ts",
     "src/renderer/src/features/shell/navigation.ts",
+    "src/renderer/src/features/spaces/organizer.ts",
     "src/renderer/src/features/workspace/entries.ts",
     "src/renderer/src/features/library/selectionStorage.ts",
     "src/agent-host/**/*.ts",

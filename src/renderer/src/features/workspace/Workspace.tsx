@@ -4,7 +4,8 @@ import {
 } from 'lucide-react'
 import { Fragment, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
-import { selectDocument } from '../library/actions.ts'
+import { openSpace, selectDocument } from '../library/actions.ts'
+import { SpacePage } from '../spaces/SpacePage.tsx'
 import { useShell } from '../shell/store.ts'
 import { useToday } from './ContextPane.tsx'
 import { areaIcons } from './WorkspaceNav.tsx'
@@ -94,6 +95,8 @@ function Lookup({ entries }: { entries: Entry[] }) {
   const input = useShell((s) => s.query)
   const term = useDeferredValue(input.trim().toLowerCase())
   const docs = useShell((s) => s.documents)
+  const spaces = useShell((s) => s.spaces)
+  const found = useMemo(() => term ? spaces.filter((space) => space.name.toLowerCase().includes(term)) : [], [spaces, term])
   const matches = useMemo(() => {
     const cards = entries.filter(({ card, area }) =>
       [card.title, card.body, area ? areas[area] : '', ...(card.tags ?? []).filter((tag) => !tag.startsWith('sova:'))]
@@ -106,9 +109,19 @@ function Lookup({ entries }: { entries: Entry[] }) {
     <>
       <label className="workspace-search">
         <Search />
-        <input autoFocus type="search" aria-label="搜索工作区" placeholder="搜索目标、记录、知识卡片和文档标题"
+        <input autoFocus type="search" aria-label="搜索工作区" placeholder="搜索空间、目标、记录、知识卡片和文档标题"
           value={input} onChange={(event) => useShell.setState({ query: event.target.value, listPage: 0, scrollTop: 0 })} />
       </label>
+      {found.length > 0 && <>
+        <h2>空间</h2>
+        {found.slice(0, 10).map((space) => {
+          const Icon = areaIcons[space.category] ?? FileText
+          return <Button key={space.id} className="lookup-file" onClick={() => openSpace(space.id)}>
+            <Icon /><span className="truncate">{space.name}</span>
+          </Button>
+        })}
+        {found.length > 10 && <p className="workspace-quiet">显示前 10 个空间，请输入更完整的名称。</p>}
+      </>}
       <h2>资料</h2>
       {matches.files.slice(0, 10).map((doc) => (
         <Button key={doc.id} className="lookup-file" onClick={() => selectDocument(doc.id)}>
@@ -135,7 +148,8 @@ export function Workspace({ data }: { data: ReturnType<typeof useEntries> }) {
   return (
     <section className="workspace-scroll" ref={scroller}
       onScroll={(event) => useShell.setState({ scrollTop: event.currentTarget.scrollTop })}>
-      {view === 'today' ? <Today data={data} date={today} /> : <Collection data={data} today={today} />}
+      {view === 'space' || view === 'spaces' ? <SpacePage data={data} /> :
+        view === 'today' ? <Today data={data} date={today} /> : <Collection data={data} today={today} />}
     </section>
   )
 }

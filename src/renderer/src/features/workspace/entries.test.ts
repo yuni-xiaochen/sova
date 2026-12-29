@@ -23,9 +23,27 @@ it('preserves ordinary tags and completion when moving a goal between areas', ()
   expect(card.tags).toEqual(['求职'])
 })
 
+it('moves and detaches a completed goal only when a space choice is made', () => {
+  const spaces = ['a', 'b'].map((id) => ({
+    id, name: id, category: 'career' as const, createdAt: now, updatedAt: now,
+  }))
+  const first = { ...card, tags: entryTags('goal', 'career', card.tags, 'a') }
+  const moved = { ...card, tags: entryTags('goal', 'career', toggleStatus(first), 'b') }
+  expect(mapEntries([moved], spaces, [])[0].projectId).toBe('b')
+  expect(moved.tags).not.toContain('sova:space:a')
+  const unavailable = mapEntries([moved], [], [])[0]
+  expect(unavailable.projectId).toBeUndefined()
+  const retained = entryTags(unavailable.kind, unavailable.area, moved.tags, unavailable.projectId)
+  expect(retained).toContain('sova:space:b')
+  const detached = { ...moved, tags: entryTags('goal', 'career', retained, '') }
+  expect(mapEntries([detached], spaces, [])[0].projectId).toBeUndefined()
+  expect(detached.tags).toContain('求职')
+  expect(isComplete(detached)).toBe(true)
+})
+
 it('preserves source cards and sorts by creation in local time', () => {
   const source = { documentId: 'd', documentTitle: '课件', page: 1, exactQuote: '线性' }
-  const tags = entryTags('journal', 'career')
+  const tags = entryTags('journal', 'career', [], 'other')
   const doc: StudyDocument = {
     id: 'd', spaceId: 's', title: '课件', kind: 'pdf', filePath: '', contentHash: '',
     lastReadPage: 1, pageCount: 5, tags: [], createdAt: now, updatedAt: now,
@@ -35,7 +53,7 @@ it('preserves source cards and sorts by creation in local time', () => {
     [{ id: 's', name: '课程', category: 'course', createdAt: now, updatedAt: now }],
     [doc],
   )
-  expect(entries[0]).toMatchObject({ kind: 'knowledge', area: 'course', card: { source } })
+  expect(entries[0]).toMatchObject({ kind: 'knowledge', area: 'course', projectId: 's', card: { source } })
   expect(entries[1]).toMatchObject({ kind: 'journal', area: 'career', day: '2026-01-01' })
   expect(entryKind(card)).toBe('knowledge')
   expect(entryTags('knowledge', undefined, tags)).toEqual(tags)

@@ -1,6 +1,6 @@
 import {
   BookOpen, BriefcaseBusiness, Compass, FlaskConical, GraduationCap, Languages, Layers,
-  CalendarDays, ChevronLeft, ChevronRight, CircleHelp, House,
+  CalendarDays, ChevronLeft, ChevronRight, CircleHelp, FolderOpen, House,
   LayoutGrid, MessageCircle, Moon, NotebookText, PanelLeft, PanelRight, Search,
   Settings, SquarePen, Sun, Target, type LucideIcon,
 } from 'lucide-react'
@@ -26,11 +26,11 @@ export function ActivityRail() {
   const reading = view === 'reader'
   return (
     <nav className="activity-rail" aria-label="工作区切换">
-      <IconButton label="工作台" aria-pressed={!reading && view !== 'knowledge'}
+      <IconButton label="工作台" aria-pressed={!reading && view !== 'knowledge' && view !== 'space' && view !== 'spaces'}
         onClick={() => navigate('today')}><House /></IconButton>
-      <IconButton label="快速记录" onClick={() => useShell.setState({
-        editor: { kind: 'journal', area: useShell.getState().area },
-      })}><SquarePen /></IconButton>
+      <IconButton label="快速记录" onClick={() => useShell.getState().quickRecord()}><SquarePen /></IconButton>
+      <IconButton label="个人空间" aria-pressed={view === 'spaces' || view === 'space'}
+        onClick={() => navigate('spaces')}><FolderOpen /></IconButton>
       <IconButton label="资料阅读" aria-pressed={reading}
         onClick={() => navigate('reader')}><BookOpen /></IconButton>
       <IconButton label="知识库" aria-pressed={view === 'knowledge'}
@@ -108,6 +108,7 @@ export function WorkspaceHeader({ toggleLeft, toggleRight }: {
   const view = useShell((s) => s.view)
   const navigate = useShell((s) => s.navigate)
   const themeError = useShell((s) => s.themeError)
+  const project = useShell((s) => s.projectId && s.spaces.find((item) => item.id === s.projectId)?.name)
   const back = useShell((s) => findVisit(s, 'back') >= 0)
   const forward = useShell((s) => findVisit(s, 'forward') >= 0)
   const move = useShell((s) => s.move)
@@ -123,10 +124,11 @@ export function WorkspaceHeader({ toggleLeft, toggleRight }: {
         </IconButton>
         <IconButton label="后退" disabled={!back} onClick={() => move('back')}><ChevronLeft /></IconButton>
         <IconButton label="前进" disabled={!forward} onClick={() => move('forward')}><ChevronRight /></IconButton>
-        <span className="workspace-crumb">个人工作区</span>
+        {project ? <Button className="workspace-crumb" onClick={() => navigate('spaces')}>个人空间</Button>
+          : <span className="workspace-crumb">个人工作区</span>}
         <ChevronRight className="crumb-chevron" aria-hidden="true" />
         {view === 'reader' ? <ReadingTitle /> : (
-          <strong className="truncate">{area ? areas[area] : titles[view]}</strong>
+          <strong className="truncate">{project || (area ? areas[area] : titles[view])}</strong>
         )}
         <Button className="search-link" aria-label="搜索" onClick={() => navigate('search')}>
           <Search /><span>搜索</span><kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
