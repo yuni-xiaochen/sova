@@ -12,6 +12,8 @@ export function createStorageHandlers(
 ) {
   const handlers = {
     'spaces.list': () => storage.listSpaces(),
+    'spaces.organizer': () => storage.spaceOrganizer(),
+    'spaces.organize': (request) => storage.organizeSpace(request),
     'spaces.create': (request) => storage.createSpace(request),
     'spaces.delete': async (request) => {
       const result = await storage.deleteSpace(request)

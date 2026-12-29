@@ -45,6 +45,8 @@ if (typeof dbPath !== 'string' || !dbPath) {
     }
     const handlers: HandlerMap = {
       listSpaces: async () => repository.listSpaces(),
+      spaceOrganizer: async () => repository.spaceOrganizer(),
+      organizeSpace: async (request) => repository.organizeSpace(request),
       createSpace: async (request) => repository.createSpace(request),
       deleteSpace: async (request) => repository.deleteSpace(request),
       getDocumentFile: async (id) => repository.getDocumentFile(id),

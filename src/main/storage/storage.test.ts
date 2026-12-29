@@ -26,14 +26,15 @@ describe('schema migrations and database pragmas', () => {
       expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
       expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
       expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
-      expect(db.pragma('user_version', { simple: true })).toBe(4)
+      expect(db.pragma('user_version', { simple: true })).toBe(5)
 
       const rows = db
         .prepare<unknown[], { version: number; name: string; applied_at: string }>(
           'SELECT version, name, applied_at FROM schema_migrations',
         )
         .all()
-      expect(rows).toHaveLength(4)
+      expect(rows).toHaveLength(5)
+      expect(rows[4]).toMatchObject({ version: 5, name: 'personal_spaces' })
       expect(rows[3]).toMatchObject({ version: 4, name: 'highlight_rects' })
       expect(rows[0]).toMatchObject({ version: 1, name: 'initial_storage' })
       expect(rows[1]).toMatchObject({ version: 2, name: 'pending_secret_commits' })
@@ -94,10 +95,10 @@ describe('schema migrations and database pragmas', () => {
     }
 
     const reopened = openDatabase(dbPath)
-    expect(reopened.pragma('user_version', { simple: true })).toBe(4)
+    expect(reopened.pragma('user_version', { simple: true })).toBe(5)
     expect(
       reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get(),
-    ).toEqual({ count: 4 })
+    ).toEqual({ count: 5 })
     reopened.close()
   })
 

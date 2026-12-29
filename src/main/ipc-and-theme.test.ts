@@ -151,9 +151,9 @@ it('only exposes the bridge allowlists and removes exactly the subscribed wrappe
   expect(ipcRenderer.removeListener).toHaveBeenCalledWith('agent.streamEvent', wrapper)
 })
 
-it('registers all 20 handlers and returns only normalized errors', async () => {
+it('registers all handlers and returns only normalized errors', async () => {
   const { handlers, invoke, settings, choosePdfFile } = await host()
-  expect(handlers.size).toBe(20)
+  expect(handlers.size).toBe(22)
   expect([...handlers.keys()].sort()).toEqual(Object.values(IPC_INVOKE_CHANNELS).sort())
   const space = (await invoke('spaces.create', { name: '课程', category: 'course' })).data
   expect(await invoke('documents.importPdf', { spaceId: space.id })).toEqual({
@@ -392,6 +392,8 @@ it('rejects invalid arguments on every channel without mutating collections or s
   const before = await snapshot()
   const bad: [string, ...unknown[]][] = [
     ['spaces.list', {}],
+    ['spaces.organizer', {}],
+    ['spaces.organize', { action: 'visit', spaceId: '' }],
     ['spaces.create', { name: 'new', category: 'bad' }],
     ['spaces.delete', { spaceId: 'math', cascadeDocuments: 'false' }],
     ['spaces.delete', { id: 'math', cascadeDocuments: 'false' }],
@@ -462,7 +464,7 @@ it('rejects invalid arguments on every channel without mutating collections or s
     ['settings.update', { providers: { unknown: {} } }],
     ['settings.update', { theme: 'light', providers: { deepseek: { apiKey: 1 } } }],
   ]
-  expect(new Set(bad.map(([channel]) => channel)).size).toBe(20)
+  expect(new Set(bad.map(([channel]) => channel)).size).toBe(22)
   for (const [channel, ...args] of bad) {
     expect(await raw(channel, ...args), channel).toMatchObject({
       ok: false,

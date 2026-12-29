@@ -1,3 +1,4 @@
+import { validDay } from '../../shared/spaces.ts'
 import type { NormalizedRect } from '../../shared/document.ts'
 import type { IpcInvokeChannel, IpcInvokeRequest } from '../../shared/ipc.ts'
 import { invalid } from './result.ts'
@@ -135,12 +136,26 @@ const agentTurn = shape({
   documentId: optional(nonempty),
   currentPage: optional(positive),
 })
+const day: Check = (value) => text(value) && validDay(value)
+const changes = [
+  shape({ action: oneOf('saveSemester'), id: optional(nonempty), name: nonempty, startsOn: day, endsOn: day }),
+  shape({ action: oneOf('deleteSemester'), semesterId: nonempty }),
+  shape({ action: oneOf('select'), selection: (v) =>
+    oneOf('all', 'auto', 'unassigned')(v) || shape({ semesterId: nonempty })(v) }),
+  shape({ action: oneOf('assign'), spaceId: nonempty, semesterIds: strings }),
+  shape({ action: oneOf('favorite'), spaceId: nonempty, value: (v) => typeof v === 'boolean' }),
+  shape({ action: oneOf('visit'), spaceId: nonempty, documentId: optional(nonempty) }),
+  shape({ action: oneOf('clearRecent') }),
+]
 const checks = {
   'spaces.list': noRequest,
+  'spaces.organizer': noRequest,
+  'spaces.organize': (value) => changes.some((check) => check(value)),
   'spaces.create': shape({
     name: nonempty,
     category: oneOf('course', 'research', 'exam', 'interest', 'career'),
     semester: optional(text),
+    semesterId: optional(nonempty),
   }),
   'spaces.delete': shape({
     spaceId: nonempty,

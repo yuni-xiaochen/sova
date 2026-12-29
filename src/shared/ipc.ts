@@ -1,5 +1,6 @@
 import type { AgentStreamEvent, AgentTurnRequest } from './agent.ts'
 import type { Highlight, HighlightColor } from './annotation.ts'
+import type { SpaceChange, SpaceOrganizer } from './spaces.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from './document.ts'
 import type { CardSourceRef, KnowledgeCard } from './knowledge.ts'
 
@@ -35,6 +36,7 @@ export interface CreateSpaceRequest {
   name: string
   category: CourseSpace['category']
   semester?: string
+  semesterId?: string
 }
 
 export interface DeleteSpaceRequest {
@@ -187,6 +189,8 @@ export interface UpdateSettingsRequest {
 
 export const IPC_INVOKE_CHANNELS = {
   spacesList: 'spaces.list',
+  spacesOrganizer: 'spaces.organizer',
+  spacesOrganize: 'spaces.organize',
   spacesCreate: 'spaces.create',
   spacesDelete: 'spaces.delete',
   documentsList: 'documents.list',
@@ -219,6 +223,8 @@ interface InvokeSpec<Request, Response> {
 
 export interface IpcInvokeContract {
   'spaces.list': InvokeSpec<void, CourseSpace[]>
+  'spaces.organizer': InvokeSpec<void, SpaceOrganizer>
+  'spaces.organize': InvokeSpec<SpaceChange, SpaceOrganizer>
   'spaces.create': InvokeSpec<CreateSpaceRequest, CourseSpace>
   'spaces.delete': InvokeSpec<DeleteSpaceRequest, DeleteEntityResponse>
   'documents.list': InvokeSpec<ListDocumentsRequest, StudyDocument[]>

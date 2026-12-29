@@ -1,8 +1,11 @@
+import type { SpaceChange } from '../../shared/spaces.ts'
+import { changeSpaces, readOrganizer, setSemesters } from './spaces.ts'
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Highlight, HighlightColor } from '../../shared/annotation.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from '../../shared/document.ts'
 import type {
+  CreateSpaceRequest,
   ImportPdfRequest,
   ImportPdfResponse,
   ListCardsRequest,
@@ -145,8 +148,19 @@ export class StorageRepository {
     )
   }
 
-  createSpace(input: { name: string; category: CourseSpace['category']; semester?: string }) {
-    return this.run(() => {
+  spaceOrganizer() {
+    return this.run(() => readOrganizer(this.db))
+  }
+
+  organizeSpace(change: SpaceChange) {
+    return this.run(() => this.db.transaction(() => {
+      changeSpaces(this.db, change)
+      return readOrganizer(this.db)
+    })())
+  }
+
+  createSpace(input: CreateSpaceRequest) {
+    return this.run(() => this.db.transaction(() => {
       if (typeof input.name !== 'string' || !input.name.trim()) invalid()
       if (!SPACE_CATEGORIES.includes(input.category)) invalid()
       const semester = input.semester?.trim()
@@ -158,8 +172,9 @@ export class StorageRepository {
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
         .run(id, input.name.trim(), input.category, semester || null, now, now)
+      if (input.semesterId !== undefined) setSemesters(this.db, id, [input.semesterId])
       return mapSpace(this.getSpaceRow(id)!)
-    })
+    })())
   }
 
   deleteSpace(input: { spaceId: string; cascadeDocuments?: boolean }) {

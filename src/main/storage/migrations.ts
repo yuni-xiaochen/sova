@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 interface Migration {
   version: number
@@ -145,6 +145,35 @@ const MIGRATIONS: Migration[] = [
     sql: `
       ALTER TABLE highlights ADD COLUMN rects_json TEXT;
       ALTER TABLE cards ADD COLUMN source_anchor_json TEXT;
+    `,
+  },
+  {
+    version: 5,
+    name: 'personal_spaces',
+    sql: `
+      CREATE TABLE semesters (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL,
+        starts_on TEXT NOT NULL, ends_on TEXT NOT NULL CHECK (ends_on >= starts_on)
+      );
+      CREATE TABLE space_semesters (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        semester_id TEXT NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+        PRIMARY KEY (space_id, semester_id)
+      );
+      CREATE INDEX idx_semester_spaces ON space_semesters(semester_id);
+      CREATE TABLE semester_selection (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        mode TEXT NOT NULL CHECK (mode IN ('all', 'unassigned', 'auto')),
+        semester_id TEXT REFERENCES semesters(id) ON DELETE SET NULL
+      );
+      CREATE TABLE favorite_spaces (
+        space_id TEXT PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE
+      );
+      CREATE TABLE recent_spaces (
+        seq INTEGER PRIMARY KEY,
+        space_id TEXT NOT NULL UNIQUE REFERENCES spaces(id) ON DELETE CASCADE,
+        document_id TEXT REFERENCES documents(id) ON DELETE SET NULL
+      );
     `,
   },
 ]
