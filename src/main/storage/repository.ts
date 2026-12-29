@@ -1,5 +1,5 @@
 import type { SpaceChange } from '../../shared/spaces.ts'
-import { changeSpaces, readOrganizer, setSemesters } from './spaces.ts'
+import { changeSpaces, insertSpace, readOrganizer } from './spaces.ts'
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Highlight, HighlightColor } from '../../shared/annotation.ts'
@@ -22,7 +22,6 @@ import type { SecretCommitOp } from './rpc.ts'
 import type { CardRow, DocumentRow, HighlightRow, SpaceRow } from './repository-helpers.ts'
 import {
   HIGHLIGHT_COLORS,
-  SPACE_CATEGORIES,
   isUniqueHashViolation,
   mapCard,
   mapDocument,
@@ -160,21 +159,7 @@ export class StorageRepository {
   }
 
   createSpace(input: CreateSpaceRequest) {
-    return this.run(() => this.db.transaction(() => {
-      if (typeof input.name !== 'string' || !input.name.trim()) invalid()
-      if (!SPACE_CATEGORIES.includes(input.category)) invalid()
-      const semester = input.semester?.trim()
-      const id = randomUUID()
-      const now = new Date().toISOString()
-      this.db
-        .prepare(
-          `INSERT INTO spaces (id, name, category, semester, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(id, input.name.trim(), input.category, semester || null, now, now)
-      if (input.semesterId !== undefined) setSemesters(this.db, id, [input.semesterId])
-      return mapSpace(this.getSpaceRow(id)!)
-    })())
+    return this.run(() => insertSpace(this.db, input))
   }
 
   deleteSpace(input: { spaceId: string; cascadeDocuments?: boolean }) {

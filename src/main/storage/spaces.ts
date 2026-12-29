@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { validDay, type Semester, type SpaceChange, type SpaceOrganizer } from '../../shared/spaces.ts'
 import { invalid, RequestError } from '../ipc/result.ts'
+import type { CreateSpaceRequest } from '../../shared/ipc.ts'
+import { mapSpace, SPACE_CATEGORIES, type SpaceRow } from './repository-helpers.ts'
 
 type DB = Database.Database
 
@@ -34,13 +36,28 @@ function requireSemester(db: DB, id: string) {
 }
 
 // Always called inside a transaction. Legacy spaces.semester is an independent, verbatim hint.
-export function setSemesters(db: DB, spaceId: string, ids: string[]) {
+function setSemesters(db: DB, spaceId: string, ids: string[]) {
   db.prepare('DELETE FROM space_semesters WHERE space_id=?').run(spaceId)
   const insert = db.prepare('INSERT INTO space_semesters (space_id,semester_id) VALUES (?,?)')
   for (const id of new Set(ids)) {
     requireSemester(db, id)
     insert.run(spaceId, id)
   }
+}
+
+export function insertSpace(db: DB, input: CreateSpaceRequest) {
+  if (typeof input.name !== 'string' || !input.name.trim()) invalid()
+  if (!SPACE_CATEGORIES.includes(input.category)) invalid()
+  const id = randomUUID()
+  const now = new Date().toISOString()
+  return db.transaction(() => {
+    const row = db.prepare<unknown[], SpaceRow>(
+      `INSERT INTO spaces (id, name, category, semester, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+    ).get(id, input.name.trim(), input.category, input.semester?.trim() || null, now, now)
+    if (input.semesterId !== undefined) setSemesters(db, id, [input.semesterId])
+    return mapSpace(row!)
+  })()
 }
 
 export function changeSpaces(db: DB, change: SpaceChange) {
