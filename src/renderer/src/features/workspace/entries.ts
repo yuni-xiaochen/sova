@@ -4,7 +4,7 @@ import { personalTags } from '../../../../shared/personal-entries.ts'
 export type Area = CourseSpace['category']
 export type EntryKind = 'goal' | 'journal' | 'knowledge'
 export type Destination = 'today' | 'overview' | 'goals' | 'completed' | 'journal' | 'knowledge' | 'reader' | 'search' | 'spaces' | 'space'
-export type Editor = { kind: EntryKind; card?: KnowledgeCard; area?: Area; template?: string; projectId?: string }
+export type Editor = { kind: EntryKind; day?: string; card?: KnowledgeCard; area?: Area; template?: string; projectId?: string }
 
 export const areas: Record<Area, string> = {
   course: '课程学习',
@@ -21,7 +21,7 @@ export const titles: Record<Destination, string> = {
   overview: '生涯总览',
   goals: '我的目标',
   completed: '我的目标',
-  journal: '成长记录',
+  journal: '成长时间线',
   knowledge: '知识库',
   reader: '资料阅读',
   search: '搜索',
@@ -36,6 +36,7 @@ const done = 'sova:done'
 const areaTag = (area: Area) => 'sova:area:' + area
 
 export function entryKind(card: KnowledgeCard): EntryKind {
+  if (card.event === null) return 'knowledge'
   if (!card.source && card.tags?.includes(goal)) return 'goal'
   if (!card.source && card.tags?.includes(journal)) return 'journal'
   return 'knowledge'
@@ -73,7 +74,7 @@ export function mapEntries(cards: KnowledgeCard[], spaces: CourseSpace[], docs: 
       card, kind, projectId,
       area: card.source ? (projectId ? categories.get(projectId) : undefined)
         : areaKeys.find((key) => card.tags?.includes(areaTag(key))),
-      day: localDay(new Date(card.createdAt)),
+      day: kind !== 'knowledge' && card.event ? card.event.day : localDay(new Date(card.createdAt)),
     }
   }).reverse()
 }

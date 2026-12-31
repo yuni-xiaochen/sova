@@ -1,7 +1,7 @@
-import { Circle, CircleCheck, Layers, NotebookText } from 'lucide-react'
+import { Circle, CircleCheck, Flag, Layers, NotebookText } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useShell } from '../shell/store.ts'
-import { areas, isComplete, toggleStatus, type Entry } from './entries.ts'
+import { areas, isComplete, localDay, toggleStatus, type Entry } from './entries.ts'
 
 export function EntryRow({ entry, today = false }: { entry: Entry; today?: boolean }) {
   const { card, area, kind, day } = entry
@@ -44,12 +44,14 @@ export function EntryRow({ entry, today = false }: { entry: Entry; today?: boole
       <button ref={button} className="control entry-open" onFocus={() => useShell.setState({ focusedId: card.id })}
         onClick={() => useShell.setState({ editor: entry, focusedId: card.id })} title={card.title}>
         <span className="truncate">{card.title}</span>
+        {card.event?.milestone && <Flag aria-label="里程碑" className="event-flag" />}
+        {card.event?.inferred && <small>按创建日</small>}
         {area && <small>{areas[area]}</small>}
         {today && kind === 'goal' && <small className="goal-status">进行中</small>}
-        {today && kind !== 'goal' && <time dateTime={card.createdAt}>
+        {today && kind !== 'goal' && day === localDay(new Date(card.createdAt)) && <time dateTime={card.createdAt}>
           {new Date(card.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
         </time>}
-        {!today && kind !== 'goal' && day && (
+        {!today && day && (
           <time dateTime={day} title={day}>
             {(day.startsWith(String(new Date().getFullYear())) ? day.slice(5) : day).replaceAll('-', '/')}
           </time>

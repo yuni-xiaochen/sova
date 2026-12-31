@@ -3,6 +3,7 @@ import type { Area, Destination } from '../workspace/entries.ts'
 
 interface Route {
   view: Destination
+  timelineFilter?: { spaceId?: string; semesterId?: string; milestonesOnly?: boolean }
   area?: Area
   day?: string
   documentId?: string
@@ -33,12 +34,13 @@ function snapshot(state: Navigation): Visit {
   const { view, area, day, query, listPage, scrollTop, calendarMonth, focusedId } = state
   const reader = view === 'reader' ? { spaceId: state.spaceId, documentId: state.documentId } : {}
   return { view, area, day, query, listPage, scrollTop, calendarMonth, focusedId,
-    projectId: state.projectId, spaceTab: state.spaceTab, ...reader }
+    projectId: state.projectId, spaceTab: state.spaceTab, timelineFilter: state.timelineFilter, ...reader }
 }
 
 function activate(state: Navigation, next: Visit) {
   return {
     ...next,
+    timelineFilter: next.timelineFilter,
     projectId: next.projectId,
     spaceTab: next.spaceTab,
     savedRecord: undefined,

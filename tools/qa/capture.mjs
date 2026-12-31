@@ -138,7 +138,7 @@ async function check(win) {
     await click('[aria-label="快速记录"]')
     await type('.entry-title', sample)
     await type('.entry-dialog textarea', '上台前很紧张，听到第一阵掌声就放松了。')
-    await click('.capture-tools button:last-child')
+    await click('.capture-tools button:nth-child(2)')
     await shot('prompts')
     await click('.capture-prompts button:last-child')
     await click('[aria-label="分类与空间"]')

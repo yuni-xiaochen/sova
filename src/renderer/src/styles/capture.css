@@ -2,7 +2,7 @@
   width: min(558px, calc(100vw - 48px));
 }
 .entry-dialog[data-capture=true] header { gap: 14px; }
-.entry-dialog[data-capture=true] header time {
+.entry-dialog[data-capture=true] header .capture-date {
   margin-left: auto;
   color: var(--text-muted);
   font-size: var(--text-caption);
@@ -27,10 +27,11 @@
   align-items: center;
   gap: 10px;
 }
-.capture-tools { margin-left: -8px; }
+.capture-tools { margin-left: -8px; gap: 6px; }
+.capture-tools .mark-event:not(:first-child) { margin-left: auto; }
 .capture-tools .control { gap: 6px; color: var(--text-muted); }
 .capture-tools .control:first-child { min-width: 0; }
-.capture-tools .control:last-child { flex: none; }
+.capture-tools .control:not(:first-child) { flex: none; }
 .capture-tools .control .lucide { width: var(--icon-small); }
 .capture-tools .control[aria-expanded=true] { color: var(--text-primary); background: var(--bg-selected); }
 .capture-tools .control[aria-expanded=true] .lucide:last-child { transform: rotate(180deg); }

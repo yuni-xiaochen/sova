@@ -359,11 +359,6 @@
   color: var(--text-primary);
   margin: 0 6px 14px 0;
 }
-.journal-month {
-  margin-top: 28px;
-  margin-bottom: 8px;
-}
-.journal-month:first-of-type { margin-top: 0; }
 .workspace-quiet {
   line-height: var(--leading-prose);
   margin-block: 18px;

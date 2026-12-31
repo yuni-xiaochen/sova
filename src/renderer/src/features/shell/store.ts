@@ -93,7 +93,8 @@ export const useShell = create<ShellState>((set, get) => ({
   settingsPage: 'models',
   quickRecord(preset) {
     const { spaces, projectId, area } = get()
-    const context = preset ?? { projectId, area: spaces.find((s) => s.id === projectId)?.category ?? area }
+    const owner = projectId ?? get().timelineFilter?.spaceId
+    const context = preset ?? { projectId: owner, area: spaces.find((s) => s.id === owner)?.category ?? area }
     set({ editor: { ...context, kind: 'journal' }, savedRecord: undefined })
   },
   navigate(view, area, day) {

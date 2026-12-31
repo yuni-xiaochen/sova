@@ -10,7 +10,9 @@ import { restoreSize } from './Preferences.tsx'
 import { blank, useOrganizer } from '../spaces/organizer.ts'
 
 const invoke = vi.fn(async (channel: string, request?: UpdateSettingsRequest) => {
-  if (channel === 'cards.list') return { ok: true, data: [] }
+  if (channel === 'cards.home') return { ok: true, data: { cards: [], hasCards: false, goalCount: 0, noteCount: 0 } }
+  if (channel === 'cards.list' || channel === 'cards.calendar') return { ok: true, data: [] }
+  if (channel === 'cards.timeline') return { ok: true, data: { items: [] } }
   if (channel === 'spaces.organizer' || channel === 'spaces.organize') return { ok: true, data: blank }
   if (channel === 'spaces.list')
     return {
@@ -120,10 +122,10 @@ it('starts with career planning and supports completing, locating and reopening 
   expect(screen.queryByText('全部目标已完成')).toBeNull()
   fireEvent.click(screen.getByLabelText('工作台'))
   fireEvent.click(screen.getByLabelText(localDay(new Date())))
-  fireEvent.click(screen.getByLabelText('重新开启 投递实习'))
+  fireEvent.click(await screen.findByLabelText('重新开启 投递实习'))
   await screen.findByLabelText('完成 投递实习')
   fireEvent.keyDown(window, { ctrlKey: true, key: 'k' })
-  const search = screen.getByLabelText('搜索工作区')
+  const search = await screen.findByLabelText('搜索工作区')
   fireEvent.change(search, { target: { value: '投递' } })
   expect(await screen.findByText('投递实习')).toBeVisible()
   expect(await screen.findByText('没有匹配的资料')).toBeVisible()
@@ -132,6 +134,10 @@ it('starts with career planning and supports completing, locating and reopening 
 
 it('leaves reading notes in the knowledge library and groups experiences by month', async () => {
   vi.stubGlobal('sova', { on, invoke: async (channel: string) => {
+    if (channel === 'cards.timeline') return { ok: true, data: { items: [
+      { id: 'j2', title: '夏令营', kind: 'journal', day: '2026-07-02' },
+      { id: 'j1', title: '社团活动', kind: 'journal', day: '2025-09-01' },
+    ] } }
     if (channel === 'cards.list') return { ok: true, data: [
       { id: 'j1', title: '社团活动', tags: ['sova:journal'], createdAt: '2025-09-01T12:00:00' },
       { id: 'j2', title: '夏令营', tags: ['sova:journal'], createdAt: '2026-07-02T12:00:00' },
@@ -144,10 +150,10 @@ it('leaves reading notes in the knowledge library and groups experiences by mont
   await screen.findByText('夏令营')
   expect(screen.queryByText('读书笔记')).toBeNull()
   fireEvent.click(screen.getByText('查看全部'))
-  expect(screen.getByText('2026 年 7 月')).toBeVisible()
+  expect(await screen.findByText('2026 年 7 月')).toBeVisible()
   expect(screen.getByText('2025 年 9 月')).toBeVisible()
   fireEvent.click(screen.getByLabelText('知识库'))
-  expect(screen.getByText('读书笔记')).toBeVisible()
+  expect(await screen.findByText('读书笔记')).toBeVisible()
   expect(screen.queryByText('社团活动')).toBeNull()
 })
 
@@ -446,7 +452,7 @@ it('isolates failed card actions, locks retries, and preserves second-occurrence
 
 it('offers capture on failure and retries cards without reloading documents', async () => {
   const api = vi.fn(async (channel: string) => {
-    if (channel === 'cards.list') throw new Error('offline')
+    if (channel === 'cards.home') throw new Error('offline')
     return invoke(channel)
   })
   vi.stubGlobal('sova', { on, invoke: api })
@@ -474,6 +480,7 @@ it('saves one title without a category, protects IME input and reveals the same 
   }))
   vi.stubGlobal('sova', { on, invoke: async (key: string, payload: unknown) => {
     if (key === 'cards.create') return create(payload)
+    if (key === 'cards.home' && saved) return { ok: true, data: { cards: [card], hasCards: true, goalCount: 0, noteCount: 1 } }
     if (key === 'cards.list') return { ok: true, data: saved ? [card] : [] }
     if (key === 'spaces.list' || key === 'documents.list') return { ok: true, data: [] }
     return invoke(key)
@@ -510,7 +517,7 @@ it('saves one title without a category, protects IME input and reveals the same 
   fireEvent.click(screen.getByLabelText('知识库'))
   expect(main().queryByText(title)).toBeNull()
   fireEvent.keyDown(window, { ctrlKey: true, key: 'k' })
-  fireEvent.change(screen.getByLabelText('搜索工作区'), { target: { value: '社团主持' } })
+  fireEvent.change(await screen.findByLabelText('搜索工作区'), { target: { value: '社团主持' } })
   expect(await main().findByText(title)).toBeVisible()
 }, 15000)
 
@@ -561,13 +568,13 @@ it('restores an exact search and scroll position across document selection and h
   render(<WorkbenchShell />)
   await screen.findByText('继续上次工作')
   fireEvent.keyDown(window, { ctrlKey: true, key: 'k' })
-  const search = screen.getByLabelText('搜索工作区')
+  const search = await screen.findByLabelText('搜索工作区')
   fireEvent.change(search, { target: { value: '向量' } })
   fireEvent.scroll(search.closest('.workspace-scroll')!, { target: { scrollTop: 82 } })
   fireEvent.click(screen.getByRole('button', { name: '支持向量机' }))
   expect(useShell.getState()).toMatchObject({ view: 'reader', documentId: 'svm' })
   fireEvent.keyDown(window, { altKey: true, key: 'ArrowLeft' })
-  expect(screen.getByLabelText('搜索工作区')).toHaveValue('向量')
+  expect(await screen.findByLabelText('搜索工作区')).toHaveValue('向量')
   expect(search.isConnected).toBe(false)
   expect(screen.getByLabelText('搜索工作区').closest('.workspace-scroll')!.scrollTop).toBe(82)
   fireEvent.click(screen.getByLabelText('前进'))
@@ -575,7 +582,7 @@ it('restores an exact search and scroll position across document selection and h
   fireEvent.click(screen.getByLabelText('后退'))
   fireEvent.click(screen.getByLabelText('后退'))
   expect(screen.getByRole('heading', { name: '今天' })).toBeVisible()
-  expect(screen.getByRole('main')).toHaveTextContent('第 5 / 36 页')
+  expect(await within(screen.getByRole('main')).findByText('第 5 / 36 页')).toBeVisible()
 }, 15000)
 
 it('keeps a complete offline journey isolated from an existing account and its history', async () => {
@@ -618,7 +625,7 @@ it('keeps a complete offline journey isolated from an existing account and its h
 
 it('only creates the user’s own journal after leaving the example and explicitly saving', async () => {
   const api = vi.fn(async (key: string, payload?: unknown) => {
-    if (key === 'settings.get') return invoke(key)
+    if (key === 'settings.get' || key === 'cards.home') return invoke(key)
     if (key === 'cards.create') return { ok: true, data: payload }
     return { ok: true, data: [] }
   })

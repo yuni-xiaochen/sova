@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase } from './migrations.ts'
@@ -81,3 +83,24 @@ it('keeps cursor order stable on tied days, returns summaries only and bounds th
   expect(db.home({ day: '2028-03-01' }).memory).toBeUndefined()
   expect(db.listCards({ day })).toHaveLength(127)
 })
+
+it('reopens and edits the same leap day from zones on opposite sides of the date line', async () => {
+  const dir = await workspace()
+  const db = createRepository(dir)
+  const { id } = db.createCard({ ...record, event: { day, milestone: true } })
+  db.close()
+  const script = `
+    import { StorageRepository } from './src/main/storage/repository.ts'
+    const store = new StorageRepository(process.argv[1])
+    const card = store.updateCard({ cardId: process.argv[2], body: '补充演出记录' })
+    const result = store.calendar({ from: '2024-02-28', to: '2024-03-01' })
+    console.log(JSON.stringify([new Date('2024-02-29T08:00:00Z').getDate(), card.event.day, result]))
+    store.close()
+  `
+  for (const [TZ, date] of [['Pacific/Honolulu', 28], ['Pacific/Kiritimati', 29]] as const) {
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--experimental-strip-types', '--input-type=module', '-e', script, join(dir, 'sova.db'), id,
+    ], { env: { ...process.env, TZ } })
+    expect(JSON.parse(stdout)).toEqual([date, day, [day]])
+  }
+}, 15000)

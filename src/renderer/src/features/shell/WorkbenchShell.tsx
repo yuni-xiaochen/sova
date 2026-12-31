@@ -8,6 +8,7 @@ import { SpaceContext } from '../spaces/SpaceContext.tsx'
 import { ReaderPane } from './ReaderPane.tsx'
 import { SidebarPane } from './SidebarPane.tsx'
 import { useShell, watchTheme } from './store.ts'
+import { TimelineDetail } from '../timeline/TimelineDetail.tsx'
 import { ContextPane } from '../workspace/ContextPane.tsx'
 import { EntryEditor } from '../workspace/EntryEditor.tsx'
 import { RecordFeedback } from '../workspace/RecordFeedback.tsx'
@@ -35,6 +36,7 @@ export function WorkbenchShell() {
   const projectId = useShell((s) => s.projectId)
   const area = useShell((s) => s.area)
   const day = useShell((s) => s.day)
+  const detailId = useShell((s) => s.view === 'journal' && !s.day ? s.focusedId : undefined)
   const editor = useShell((s) => s.editor)
   const settingsOpen = useShell((s) => s.settingsOpen)
   const previewOpen = useShell((s) => s.previewOpen)
@@ -160,7 +162,7 @@ export function WorkbenchShell() {
               {reading ? (
                 <ReaderPane toggleLeft={() => toggle(left)} />
               ) : (
-                <Workspace key={[view, area, day, projectId].join('/')} data={{ ...data, entries }} />
+                <Workspace key={[view, view === 'journal' ? undefined : area, day, projectId].join('/')} data={{ ...data, entries }} />
               )}
             </main>
           </Panel>
@@ -175,7 +177,8 @@ export function WorkbenchShell() {
             collapsedSize="0%"
           >
             <aside aria-label={reading ? '伴读面板' : '工作台工具'} inert={inspectorCollapsed} className="pane inspector">
-              {!reading && !assistant && (view === 'spaces' || view === 'space' ? <SpaceContext entries={entries} /> : (
+              {!reading && !assistant && (detailId ? <TimelineDetail key={detailId} id={detailId} />
+                : view === 'spaces' || view === 'space' ? <SpaceContext entries={entries} /> : (
                 <ContextPane entries={entries} newSpace={() => {
                   if (sidebarCollapsed) toggle(left)
                   useShell.setState({ spaceFormOpen: true })

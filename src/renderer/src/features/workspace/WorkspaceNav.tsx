@@ -65,7 +65,7 @@ export function WorkspaceNav() {
   return (
     <div className="workspace-nav">
       {links.map(([key, Icon]) => (
-        <Button key={key} aria-pressed={!area && (view === key || (key === 'goals' && view === 'completed'))}
+        <Button key={key} aria-pressed={(!area || view === 'journal') && (view === key || (key === 'goals' && view === 'completed'))}
           onClick={() => navigate(key)}>
           <Icon />{titles[key]}
         </Button>
@@ -74,7 +74,7 @@ export function WorkspaceNav() {
       {areaKeys.map((key) => {
         const Icon = areaIcons[key]
         return (
-          <Button key={key} aria-pressed={area === key} onClick={() => navigate('overview', key)}>
+          <Button key={key} aria-pressed={area === key && view !== 'journal'} onClick={() => navigate('overview', key)}>
             <Icon />{areas[key]}
           </Button>
         )
@@ -128,7 +128,7 @@ export function WorkspaceHeader({ toggleLeft, toggleRight }: {
           : <span className="workspace-crumb">个人工作区</span>}
         <ChevronRight className="crumb-chevron" aria-hidden="true" />
         {view === 'reader' ? <ReadingTitle /> : (
-          <strong className="truncate">{project || (area ? areas[area] : titles[view])}</strong>
+          <strong className="truncate">{project || (area && view !== 'journal' ? areas[area] : titles[view])}</strong>
         )}
         <Button className="search-link" aria-label="搜索" onClick={() => navigate('search')}>
           <Search /><span>搜索</span><kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>

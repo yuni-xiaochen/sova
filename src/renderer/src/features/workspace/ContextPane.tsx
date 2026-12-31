@@ -23,7 +23,7 @@ export function useToday() {
   return today
 }
 
-function Calendar({ entries }: { entries: Entry[] }) {
+function Calendar() {
   const today = useToday()
   const cursorMonth = useShell((s) => s.calendarMonth)
   const cursor = cursorMonth ? new Date(cursorMonth + '-01T12:00:00') : today
@@ -35,7 +35,24 @@ function Calendar({ entries }: { entries: Entry[] }) {
   const navigate = useShell((s) => s.navigate)
   const month = cursor.getMonth()
   const year = cursor.getFullYear()
-  const marked = useMemo(() => new Set(entries.map((item) => item.day)), [entries])
+  const days = useMemo(() => monthDays(year, month), [year, month])
+  const version = useShell((s) => s.cardsVersion)
+  const retry = useShell((s) => s.bumpCardsVersion)
+  const [marked, setMarked] = useState<Set<string>>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    setFailed(false)
+    setMarked(undefined)
+    window.sova.invoke('cards.calendar', {
+      from: localDay(days[0]), to: localDay(days[days.length - 1]), area,
+    }).then((result) => {
+      if (!active) return
+      if (result.ok) setMarked(new Set(result.data))
+      else setFailed(true)
+    }).catch(() => { if (active) setFailed(true) })
+    return () => { active = false }
+  }, [days, version, area])
   return (
     <section className="context-block record-calendar" aria-label="记录日历">
       <header>
@@ -52,18 +69,18 @@ function Calendar({ entries }: { entries: Entry[] }) {
           <ChevronRight />
         </IconButton>
       </header>
-      <div className="month-grid">
+      <div className="month-grid" aria-busy={!marked && !failed}>
         {Array.from('一二三四五六日', (w) => <span key={w}>{w}</span>)}
-        {monthDays(year, month).map((date) => {
+        {days.map((date) => {
           const key = localDay(date)
-          const active = marked.has(key)
+          const active = marked?.has(key)
           return (
             <button key={key} className="control" aria-label={key}
               aria-current={key === localDay(today) ? 'date' : undefined}
               aria-pressed={day === key}
               data-muted={date.getMonth() !== month}
               data-marked={active}
-              title={active ? '查看当天记录' : '当天没有记录'}
+              title={!marked || active ? '查看当天内容' : '当天没有记录'}
               onClick={() => {
                 navigate('journal', area, day === key ? undefined : key)
                 setCursor(date)
@@ -73,12 +90,14 @@ function Calendar({ entries }: { entries: Entry[] }) {
           )
         })}
       </div>
-      <p><CalendarDays />选择日期，回看记录</p>
+      {failed ? <p role="alert">日历标记加载失败<Button onClick={retry}>重试</Button></p>
+        : <p><CalendarDays />按日期回顾记录，不含待办日程</p>}
     </section>
   )
 }
 
 export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace: () => void }) {
+  const journal = useShell((s) => s.view === 'journal')
   const documents = useShell((s) => s.documents)
   const spaces = useShell((s) => s.spaces)
   const area = useShell((s) => s.area)
@@ -94,7 +113,7 @@ export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace:
 
   return (
     <div className="context-pane">
-      <Calendar entries={entries} />
+      <Calendar />
       {focus && (
         <section className="context-block focus-detail" aria-label="所选内容">
           <header>
@@ -104,9 +123,10 @@ export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace:
           <h3>{focus.card.title}</h3>
           {focus.card.body && <p>{focus.card.body}</p>}
           {focus.area && <p>{areas[focus.area]}</p>}
+          {focus.card.event && <Button onClick={() => useShell.setState({ editor: focus })}>编辑这条记录</Button>}
         </section>
       )}
-      <section className="context-block recent-files">
+      {!journal && <section className="context-block recent-files">
         <header><strong>最近资料</strong></header>
         {status === 'loading' ? <div className="skeleton" /> : status === 'error' ? (
           <p role="alert">资料暂时不可用</p>
@@ -127,7 +147,7 @@ export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace:
             {spaces.length ? '新建个人空间' : '创建第一个空间'}
           </Button>
         )}
-      </section>
+      </section>}
     </div>
   )
 }

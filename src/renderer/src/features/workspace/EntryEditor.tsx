@@ -1,9 +1,10 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { ChevronDown, CornerDownLeft, ExternalLink, Folder, Layers, Lightbulb, NotebookPen, Tag, Target, Trash2, X } from 'lucide-react'
+import { CalendarDays, ChevronDown, CornerDownLeft, ExternalLink, Flag, Folder, Layers, Lightbulb, NotebookPen, Tag, Target, Trash2, X } from 'lucide-react'
 import { useRef, useState } from 'react'
+import { validDay } from '../../../../shared/spaces.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
-import { areaKeys, areas, entryTags, localDay, type Area, type Editor } from './entries.ts'
+import { areaKeys, areas, entryTags, isComplete, localDay, type Area, type Editor } from './entries.ts'
 import { useToday } from './ContextPane.tsx'
 
 const labels = { goal: '目标', journal: '成长记录', knowledge: '知识卡片' }
@@ -24,12 +25,19 @@ export function EntryEditor({ editor }: { editor: Editor }) {
   const [body, setBody] = useState(card?.body ?? template ?? '')
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<'delete' | 'discard'>()
-  const [panel, setPanel] = useState<'details' | 'prompts'>()
+  const [panel, setPanel] = useState<'details' | 'prompts' | 'date'>()
+  const [day, setDay] = useState<string | undefined>(editor.day)
+  const [milestone, setMilestone] = useState(card?.event?.milestone ?? false)
+  const originalDay = card?.event?.day ?? localDay(card ? new Date(card.createdAt) : today)
+  const occurred = day ?? originalDay
+  const dateChanged = day !== undefined && (day !== originalDay || card?.event?.inferred)
+  const flagChanged = milestone !== !!card?.event?.milestone
+  const invalidDate = day !== undefined && !validDay(day)
   const [error, setError] = useState('')
   const source = card?.source
   const project = spaces.find((space) => space.id === projectId)
   const context = [project?.name, area && areas[area]].filter(Boolean).join(' · ')
-  const dirty = title !== (card?.title ?? '') || body !== (card?.body ?? template ?? '') ||
+  const dirty = dateChanged || flagChanged || title !== (card?.title ?? '') || body !== (card?.body ?? template ?? '') ||
     area !== (editor.area ?? '') || (projectId ?? '') !== (editor.projectId ?? '')
 
   function close() {
@@ -54,7 +62,7 @@ export function EntryEditor({ editor }: { editor: Editor }) {
   }
 
   async function save(remove = false) {
-    if (saving.current || (!remove && (!title.trim() || confirm))) return
+    if (saving.current || (!remove && (!title.trim() || confirm || invalidDate))) return
     saving.current = true
     setBusy(true)
     setError('')
@@ -62,6 +70,7 @@ export function EntryEditor({ editor }: { editor: Editor }) {
       title: title.trim(),
       body,
       tags: entryTags(kind, area || undefined, card?.tags, projectId),
+      ...(dateChanged || flagChanged ? { event: { ...(dateChanged ? { day } : {}), milestone } } : {}),
     }
     try {
       const result = card
@@ -72,12 +81,13 @@ export function EntryEditor({ editor }: { editor: Editor }) {
       if (!result.ok) throw new Error()
       const state = useShell.getState()
       state.bumpCardsVersion()
+      if (remove && card && state.focusedId === card.id) useShell.setState({ focusedId: undefined })
       if (!card && state.view === 'completed' && kind === 'goal') state.navigate('goals', area || undefined)
       if (capture && result.data && 'createdAt' in result.data) {
         const { id, createdAt } = result.data
         useShell.setState({
           editor: undefined,
-          savedRecord: { id, day: localDay(new Date(createdAt)), area: area || undefined, projectId },
+          savedRecord: { id, day: result.data.event?.day ?? localDay(new Date(createdAt)), area: area || undefined, projectId },
         })
       } else close()
     } catch {
@@ -101,9 +111,10 @@ export function EntryEditor({ editor }: { editor: Editor }) {
           }}>
           <header>
             <Dialog.Title><Icon />{capture ? '记一件事' : (card ? '编辑' : '新建') + labels[kind]}</Dialog.Title>
-            {capture && <time dateTime={localDay(today)}>
-              {today.getMonth() + 1} 月 {today.getDate()} 日 · {today.toLocaleDateString('zh-CN', { weekday: 'short' })}
-            </time>}
+            {capture && <Button className="capture-date" disabled={busy} aria-label="设置发生日期"
+              aria-expanded={panel === 'date'} onClick={() => setPanel(panel === 'date' ? undefined : 'date')}>
+              <CalendarDays />{occurred === localDay(today) ? '今天' : occurred || '选择日期'}<ChevronDown />
+            </Button>}
             <Dialog.Close className="control icon-button" aria-label="关闭编辑" disabled={busy}>
               <X />
             </Dialog.Close>
@@ -112,7 +123,7 @@ export function EntryEditor({ editor }: { editor: Editor }) {
             ref={titleRef}
             className="entry-title"
             aria-label="标题"
-            placeholder={capture ? '今天发生了什么？' : kind === 'goal' ? '你想完成什么？' : '标题'}
+            placeholder={capture ? (occurred === localDay(today) ? '今天发生了什么？' : '那天发生了什么？') : kind === 'goal' ? '你想完成什么？' : '标题'}
             value={title}
             onChange={(event) => { setTitle(event.target.value); setConfirm(undefined) }}
             disabled={busy}
@@ -125,15 +136,33 @@ export function EntryEditor({ editor }: { editor: Editor }) {
             onChange={(event) => { setBody(event.target.value); setConfirm(undefined) }}
             disabled={busy}
           />
-          {capture && <div className="capture-tools">
-            <Button disabled={busy} aria-expanded={panel === 'details'} aria-label="分类与空间"
-              title={context || '分类与空间'} onClick={() => setPanel(panel === 'details' ? undefined : 'details')}>
-              <Tag /><span className="truncate">{context || '分类与空间'}</span><ChevronDown />
-            </Button>
-            <Button disabled={busy} aria-expanded={panel === 'prompts'}
-              onClick={() => setPanel(panel === 'prompts' ? undefined : 'prompts')}>
-              <Lightbulb />写作提示<ChevronDown />
-            </Button>
+          {kind !== 'knowledge' && (!capture || panel === 'date' || invalidDate) &&
+            <div className="event-fields">
+              <label>发生日期<input type="date" className="field" aria-label="发生日期"
+                value={occurred} disabled={busy} onChange={(e) => setDay(e.target.value)} /></label>
+              {capture && <Button disabled={busy} onClick={() => setDay(undefined)}>回到今天</Button>}
+              {card?.event?.inferred && !dateChanged && <Button disabled={busy} onClick={() => setDay(originalDay)}>
+                按创建日 · 确认日期
+              </Button>}
+              {card && <small>创建于 {localDay(new Date(card.createdAt))}
+                {isComplete(card) && ' · 已完成 ' + (card.event?.completedAt
+                  ? localDay(new Date(card.event.completedAt)) : '日期未知')}
+              </small>}
+              {invalidDate && <span role="alert">请填写有效日期</span>}
+            </div>}
+          {kind !== 'knowledge' && <div className="capture-tools">
+            {capture && <>
+              <Button disabled={busy} aria-expanded={panel === 'details'} aria-label="分类与空间"
+                title={context || '分类与空间'} onClick={() => setPanel(panel === 'details' ? undefined : 'details')}>
+                <Tag /><span className="truncate">{context || '分类与空间'}</span><ChevronDown />
+              </Button>
+              <Button disabled={busy} aria-expanded={panel === 'prompts'}
+                onClick={() => setPanel(panel === 'prompts' ? undefined : 'prompts')}>
+                <Lightbulb />写作提示<ChevronDown />
+              </Button>
+            </>}
+            <Button className="mark-event" aria-pressed={milestone} onClick={() => setMilestone(!milestone)}
+              disabled={busy}><Flag fill={milestone ? 'currentColor' : 'none'} />里程碑</Button>
           </div>}
           {capture && panel === 'prompts' && <div className="capture-prompts">
             {['我试了什么', '下次想做什么'].map((prompt) => (
@@ -202,7 +231,7 @@ export function EntryEditor({ editor }: { editor: Editor }) {
                   </Button>
                 )}
                 <Dialog.Close className="control px-3" disabled={busy}>取消</Dialog.Close>
-                <Button className="solid" disabled={busy || !title.trim()} onClick={() => void save()}>
+                <Button className="solid" disabled={busy || !title.trim() || invalidDate} onClick={() => void save()}>
                   {busy ? '保存中…' : '保存'}
                   {capture && !busy && <CornerDownLeft aria-hidden="true" />}
                 </Button>
