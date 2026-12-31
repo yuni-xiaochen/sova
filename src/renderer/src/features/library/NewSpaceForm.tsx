@@ -4,19 +4,24 @@ import { Button } from '../../components/ui/Button.tsx'
 import { createSpace } from './actions.ts'
 import { SPACE_CATEGORIES } from './constants.ts'
 import { useShell } from '../shell/store.ts'
+import { termLabel, useOrganizer } from '../spaces/organizer.ts'
 
 interface NewSpaceFormProps {
   instanceId: number
+  showHome?: boolean
+  semesterId?: string
   onBusyChange?: (busy: boolean) => void
   onDone: (instanceId: number) => void
 }
 
-export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormProps) {
+export function NewSpaceForm({ instanceId, onBusyChange, onDone, showHome, semesterId }: NewSpaceFormProps) {
   const [name, setName] = useState('')
   const [category, setCategory] = useState<CourseSpace['category']>(
     () => useShell.getState().area ?? 'course',
   )
   const [semester, setSemester] = useState('')
+  const terms = useOrganizer((s) => s.data.semesters)
+  const [chosen, setChosen] = useState(semesterId ?? '')
   const [submitting, setSubmitting] = useState(false)
   const [nameError, setNameError] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
@@ -24,6 +29,7 @@ export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormP
 
   useEffect(() => {
     alive.current = true
+    nameRef.current?.scrollIntoView?.({ block: 'nearest' })
     return () => {
       alive.current = false
     }
@@ -44,7 +50,9 @@ export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormP
     setNameError(false)
     setSubmitting(true)
     onBusyChange?.(true)
-    const created = await createSpace({ name, category, semester })
+    const created = await createSpace({
+      name, category, semester, semesterId: terms.find((term) => term.id === chosen)?.id,
+    }, showHome)
     if (!alive.current) return
     setSubmitting(false)
     onBusyChange?.(false)
@@ -111,7 +119,11 @@ export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormP
             </option>
           ))}
         </select>
-        <input
+        {terms.length ? <select className="field" aria-label="学期（可选）" value={chosen}
+          disabled={submitting} onChange={(event) => setChosen(event.target.value)}>
+          <option value="">未归档</option>
+          {terms.map((term) => <option key={term.id} value={term.id}>{termLabel(term)}</option>)}
+        </select> : !showHome && <input
           className="field"
           aria-label="学期（可选）"
           placeholder="学期（可选）"
@@ -120,7 +132,7 @@ export function NewSpaceForm({ instanceId, onBusyChange, onDone }: NewSpaceFormP
           disabled={submitting}
           onChange={(event) => setSemester(event.target.value)}
           onKeyDown={onInputKeyDown}
-        />
+        />}
       </div>
       <div className="form-actions">
         <Button type="button" onClick={cancel} disabled={submitting}>

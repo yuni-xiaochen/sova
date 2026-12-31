@@ -7,6 +7,9 @@ interface Route {
   day?: string
   documentId?: string
   spaceId?: string
+  // The workspace being browsed is independent of the selected PDF in the reader.
+  projectId?: string
+  spaceTab?: 'overview' | 'documents' | 'entries' | 'goals'
 }
 
 interface Visit extends Route {
@@ -29,12 +32,15 @@ export type Direction = 'back' | 'forward'
 function snapshot(state: Navigation): Visit {
   const { view, area, day, query, listPage, scrollTop, calendarMonth, focusedId } = state
   const reader = view === 'reader' ? { spaceId: state.spaceId, documentId: state.documentId } : {}
-  return { view, area, day, query, listPage, scrollTop, calendarMonth, focusedId, ...reader }
+  return { view, area, day, query, listPage, scrollTop, calendarMonth, focusedId,
+    projectId: state.projectId, spaceTab: state.spaceTab, ...reader }
 }
 
 function activate(state: Navigation, next: Visit) {
   return {
     ...next,
+    projectId: next.projectId,
+    spaceTab: next.spaceTab,
     pendingJump: undefined,
     assistantOpen: false,
     selectionVersion: state.selectionVersion + 1,
@@ -47,7 +53,7 @@ export function visit(state: Navigation, route: Route) {
     area: undefined, day: undefined, calendarMonth: route.day?.slice(0, 7),
     focusedId: undefined, listPage: 0, query: '', scrollTop: 0, ...route,
   }
-  const same = current.view === next.view && current.area === next.area &&
+  const same = current.view === next.view && current.area === next.area && current.projectId === next.projectId &&
     current.day === next.day && current.documentId === next.documentId && current.spaceId === next.spaceId
   if (same) return activate(state, current)
   return {
@@ -66,6 +72,8 @@ export function findVisit(state: Navigation & Library, direction: Direction) {
   const visits = state[direction]
   for (let index = visits.length - 1; index >= 0; index--) {
     const item = visits[index]
+    if (item.view === 'reader' && !item.spaceId && state.spaces.length) continue
+    if (item.projectId && !state.spaces.some((space) => space.id === item.projectId)) continue
     if (item.spaceId && !state.spaces.some((space) => space.id === item.spaceId)) continue
     if (item.documentId && !state.documents.some((doc) => doc.id === item.documentId)) continue
     return index

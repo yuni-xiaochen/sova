@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { ChevronDown, ExternalLink, Layers, NotebookPen, Tag, Target, Trash2, X } from 'lucide-react'
+import { ChevronDown, ExternalLink, Folder, Layers, NotebookPen, Tag, Target, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
@@ -11,6 +11,8 @@ const icons = { goal: Target, journal: NotebookPen, knowledge: Layers }
 export function EntryEditor({ editor }: { editor: Editor }) {
   const { card, kind, template } = editor
   const Icon = icons[kind]
+  const spaces = useShell((s) => s.spaces)
+  const [projectId, setProject] = useState(editor.projectId)
   const [area, setArea] = useState<Area | ''>(editor.area ?? '')
   const [title, setTitle] = useState(card?.title ?? '')
   const [body, setBody] = useState(card?.body ?? template ?? '')
@@ -30,7 +32,7 @@ export function EntryEditor({ editor }: { editor: Editor }) {
     const values = {
       title: title.trim(),
       body,
-      tags: entryTags(kind, area || undefined, card?.tags),
+      tags: entryTags(kind, area || undefined, card?.tags, projectId),
     }
     try {
       const result = card
@@ -84,6 +86,22 @@ export function EntryEditor({ editor }: { editor: Editor }) {
                 onChange={(event) => setArea(event.target.value as Area | '')}>
                 <option value="">未分类</option>
                 {areaKeys.map((key) => <option key={key} value={key}>{areas[key]}</option>)}
+              </select>
+              <ChevronDown />
+            </label>
+          )}
+          {kind !== 'knowledge' && spaces.length > 0 && (
+            <label className="entry-area entry-owner">
+              <Folder />所属空间
+              <select className="field" aria-label="所属空间" value={projectId ?? ''} disabled={busy}
+                onChange={(event) => {
+                  const id = event.target.value
+                  setProject(id)
+                  const space = spaces.find((item) => item.id === id)
+                  if (space) setArea(space.category)
+                }}>
+                <option value="">不归入空间</option>
+                {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
               </select>
               <ChevronDown />
             </label>

@@ -7,9 +7,11 @@ import { WorkbenchShell } from './WorkbenchShell.tsx'
 import { useShell } from './store.ts'
 import { localDay } from '../workspace/entries.ts'
 import { restoreSize } from './Preferences.tsx'
+import { blank, useOrganizer } from '../spaces/organizer.ts'
 
 const invoke = vi.fn(async (channel: string, request?: UpdateSettingsRequest) => {
   if (channel === 'cards.list') return { ok: true, data: [] }
+  if (channel === 'spaces.organizer' || channel === 'spaces.organize') return { ok: true, data: blank }
   if (channel === 'spaces.list')
     return {
       ok: true,
@@ -68,6 +70,7 @@ afterEach(() => {
   cleanup()
   window.localStorage.clear()
   useShell.setState(useShell.getInitialState(), true)
+  useOrganizer.setState(useOrganizer.getInitialState(), true)
   scheme.matches = false
   delete document.documentElement.dataset.theme
   delete document.documentElement.dataset.size
@@ -231,7 +234,9 @@ it('guides the first launch from a collapsed library through space creation to P
   fireEvent.keyDown(input, { key: 'Enter' })
   fireEvent.click(await screen.findByRole('button', { name: '导入第一份 PDF' }))
   await waitFor(() => expect(api).toHaveBeenCalledWith('documents.importPdf', { spaceId: 'new' }))
-  expect(screen.getByRole('heading', { name: '认知科学' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: '认知科学', level: 1 })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '资料阅读' }))
+  expect(await screen.findByText('从一份 PDF 开始阅读')).toBeVisible()
 })
 
 it('renders the three panes, course and document progress from IPC', async () => {

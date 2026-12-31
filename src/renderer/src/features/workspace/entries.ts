@@ -3,8 +3,8 @@ import { personalTags } from '../../../../shared/personal-entries.ts'
 
 export type Area = CourseSpace['category']
 export type EntryKind = 'goal' | 'journal' | 'knowledge'
-export type Destination = 'today' | 'overview' | 'goals' | 'completed' | 'journal' | 'knowledge' | 'reader' | 'search'
-export type Editor = { kind: EntryKind; card?: KnowledgeCard; area?: Area; template?: string }
+export type Destination = 'today' | 'overview' | 'goals' | 'completed' | 'journal' | 'knowledge' | 'reader' | 'search' | 'spaces' | 'space'
+export type Editor = { kind: EntryKind; card?: KnowledgeCard; area?: Area; template?: string; projectId?: string }
 
 export const areas: Record<Area, string> = {
   course: '课程学习',
@@ -25,6 +25,8 @@ export const titles: Record<Destination, string> = {
   knowledge: '知识库',
   reader: '资料阅读',
   search: '搜索',
+  spaces: '个人空间',
+  space: '空间主页',
 }
 
 // Only explicitly marked, source-free cards belong to the personal journal.
@@ -47,25 +49,33 @@ export function toggleStatus(card: KnowledgeCard) {
   return isComplete(card) ? card.tags.filter((tag) => tag !== done) : [...card.tags, done]
 }
 
-export function entryTags(kind: EntryKind, area?: Area, current: string[] = []) {
+const spaceTag = 'sova:space:'
+export function entryTags(kind: EntryKind, area?: Area, current: string[] = [], projectId?: string) {
   if (kind === 'knowledge') return current
+  // An unavailable library cannot resolve the owner. Only an explicit empty selection detaches it.
   const other = current.filter((tag) =>
-    tag !== goal && tag !== journal && !areaKeys.some((key) => tag === areaTag(key)),
+    tag !== goal && tag !== journal && (projectId === undefined || !tag.startsWith(spaceTag)) &&
+    !areaKeys.some((key) => tag === areaTag(key)),
   )
-  return [...other, kind === 'goal' ? goal : journal, ...(area ? [areaTag(area)] : [])]
+  return [...other, kind === 'goal' ? goal : journal, ...(area ? [areaTag(area)] : []),
+    ...(projectId ? [spaceTag + projectId] : [])]
 }
 
 export function mapEntries(cards: KnowledgeCard[], spaces: CourseSpace[], docs: StudyDocument[]) {
   const categories = new Map(spaces.map((space) => [space.id, space.category]))
-  const sources = new Map(docs.map((doc) => [doc.id, categories.get(doc.spaceId)]))
-  return cards.map((card) => ({
-    card,
-    kind: entryKind(card),
-    area: card.source
-      ? sources.get(card.source.documentId)
-      : areaKeys.find((key) => card.tags?.includes(areaTag(key))),
-    day: localDay(new Date(card.createdAt)),
-  })).reverse()
+  const sources = new Map(docs.map((doc) => [doc.id, doc.spaceId]))
+  return cards.map((card) => {
+    const kind = entryKind(card)
+    const owner = card.source ? sources.get(card.source.documentId)
+      : kind !== 'knowledge' ? card.tags.find((tag) => tag.startsWith(spaceTag))?.slice(spaceTag.length) : undefined
+    const projectId = owner && categories.has(owner) ? owner : undefined
+    return {
+      card, kind, projectId,
+      area: card.source ? (projectId ? categories.get(projectId) : undefined)
+        : areaKeys.find((key) => card.tags?.includes(areaTag(key))),
+      day: localDay(new Date(card.createdAt)),
+    }
+  }).reverse()
 }
 
 export type Entry = ReturnType<typeof mapEntries>[number]

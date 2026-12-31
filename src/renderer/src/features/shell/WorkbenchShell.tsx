@@ -2,6 +2,9 @@ import { Tooltip } from '@base-ui/react/tooltip'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels'
 import { loadLibrary } from '../library/actions.ts'
+import { organize, useOrganizer } from '../spaces/organizer.ts'
+import { SemesterDialog } from '../spaces/SemesterDialog.tsx'
+import { SpaceContext } from '../spaces/SpaceContext.tsx'
 import { ReaderPane } from './ReaderPane.tsx'
 import { SidebarPane } from './SidebarPane.tsx'
 import { useShell, watchTheme } from './store.ts'
@@ -22,8 +25,13 @@ export function WorkbenchShell() {
   const right = usePanelRef()
   const [initiallyNarrow] = useState(() => window.innerWidth < 1000)
   const sidebarCollapsed = useShell((s) => s.sidebarCollapsed)
+  const creatingSpace = useShell((s) => s.spaceFormOpen)
+  useEffect(() => {
+    if (creatingSpace && left.current?.isCollapsed()) left.current.expand()
+  }, [creatingSpace, left])
   const inspectorCollapsed = useShell((s) => s.inspectorCollapsed)
   const view = useShell((s) => s.view)
+  const projectId = useShell((s) => s.projectId)
   const area = useShell((s) => s.area)
   const day = useShell((s) => s.day)
   const editor = useShell((s) => s.editor)
@@ -37,8 +45,9 @@ export function WorkbenchShell() {
     if (reading || assistant) setInspectorStarted(true)
   }, [reading, assistant])
   const data = useEntries()
-  const entries = useMemo(() => area ? data.entries.filter((item) => item.area === area) : data.entries,
-    [area, data.entries])
+  const entries = useMemo(() => projectId ? data.entries.filter((item) => item.projectId === projectId)
+    : area ? data.entries.filter((item) => item.area === area) : data.entries,
+    [area, projectId, data.entries])
 
   useEffect(() => {
     if (!inspectorCollapsed && !useShell.getState().inspectorCollapsed && right.current?.isCollapsed()) {
@@ -73,11 +82,12 @@ export function WorkbenchShell() {
 
   useEffect(() => {
     void loadLibrary()
+    void organize()
     const stop = watchTheme()
     function onKey(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
       const state = useShell.getState()
-      if (state.editor || state.settingsOpen || state.previewOpen) return
+      if (state.editor || state.settingsOpen || state.previewOpen || useOrganizer.getState().dialog) return
       if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         event.preventDefault()
         if (!event.repeat) state.move(event.key === 'ArrowLeft' ? 'back' : 'forward')
@@ -86,7 +96,7 @@ export function WorkbenchShell() {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       if (event.key.toLowerCase() === 'n') {
         event.preventDefault()
-        useShell.setState({ editor: { kind: 'journal', area: state.area } })
+        state.quickRecord()
         return
       }
       if (event.key.toLowerCase() === 'k') {
@@ -149,7 +159,7 @@ export function WorkbenchShell() {
               {reading ? (
                 <ReaderPane toggleLeft={() => toggle(left)} />
               ) : (
-                <Workspace key={[view, area, day].join('/')} data={{ ...data, entries }} />
+                <Workspace key={[view, area, day, projectId].join('/')} data={{ ...data, entries }} />
               )}
             </main>
           </Panel>
@@ -164,12 +174,12 @@ export function WorkbenchShell() {
             collapsedSize="0%"
           >
             <aside aria-label={reading ? '伴读面板' : '工作台工具'} inert={inspectorCollapsed} className="pane inspector">
-              {!reading && !assistant && (
+              {!reading && !assistant && (view === 'spaces' || view === 'space' ? <SpaceContext entries={entries} /> : (
                 <ContextPane entries={entries} newSpace={() => {
                   if (sidebarCollapsed) toggle(left)
                   useShell.setState({ spaceFormOpen: true })
                 }} />
-              )}
+              ))}
               <div hidden={!reading && !assistant} className="h-full min-h-0">
                 {(inspectorStarted || reading || assistant) && (
                   <Suspense fallback={<div className="skeleton" aria-label="正在加载助手" />}>
@@ -183,6 +193,7 @@ export function WorkbenchShell() {
       </div>
       {settingsOpen && <Suspense fallback={null}><ModelSettingsDialog /></Suspense>}
       {editor && <EntryEditor editor={editor} />}
+      <SemesterDialog />
       {previewOpen && <PreviewDialog onExit={(record) => useShell.setState({
         previewOpen: false,
         editor: record ? { kind: 'journal' } : undefined,

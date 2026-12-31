@@ -21,6 +21,7 @@ import {
 import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
 import { Button } from '../../components/ui/Button.tsx'
 import { useShell } from '../shell/store.ts'
+import { SpaceShortcuts, useSpaceList } from '../spaces/SpaceControls.tsx'
 import {
   deleteDocument,
   deleteSpace,
@@ -29,6 +30,7 @@ import {
   importPdf,
   loadLibrary,
   locateDocument,
+  openSpace,
   selectDocument,
   selectSpace,
 } from './actions.ts'
@@ -92,6 +94,7 @@ function ErrorBanner() {
 function SpaceRow({
   space,
   showSelection,
+  reader,
   documentCount,
   confirming,
   pending,
@@ -101,6 +104,7 @@ function SpaceRow({
 }: {
   space: CourseSpace
   showSelection: boolean
+  reader: boolean
   documentCount: number
   confirming: boolean
   pending: boolean
@@ -108,17 +112,18 @@ function SpaceRow({
   onConfirmDelete: () => void
   onCancelDelete: () => void
 }) {
-  const selected = useShell((s) => s.spaceId === space.id)
+  const selected = useShell((s) => (reader ? s.spaceId : s.projectId) === space.id)
   const Icon = SPACE_ICONS[space.category] ?? BookOpen
   return (
     <div className="library-item">
       <div className="row-wrap">
-        <Button className="row" aria-pressed={selected && showSelection} onClick={() => selectSpace(space.id)}>
+        <Button className="row" aria-pressed={selected && showSelection}
+          onClick={() => reader ? selectSpace(space.id) : openSpace(space.id)}>
           <Icon />
           <span className="truncate" title={space.name}>
             {space.name}
           </span>
-          <span aria-hidden="true" className="space-count ml-auto text-caption">{documentCount}</span>
+          <span aria-hidden="true" className="space-count ml-auto text-caption">{reader ? documentCount : ''}</span>
         </Button>
         <button
           type="button"
@@ -132,7 +137,7 @@ function SpaceRow({
       </div>
       {confirming && (
         <div className="confirm-row" role="group" aria-label="确认删除空间">
-          <span>删除该空间及其中 {documentCount} 份文档？</span>
+          <span>{documentCount ? '删除该空间及其中 ' + documentCount + ' 份文档？' : '删除该空间？'}个人记录和目标仍会保留。</span>
           <div className="confirm-actions">
             <Button type="button" className="danger" disabled={pending} onClick={onConfirmDelete}>
               确认删除
@@ -331,6 +336,8 @@ function VirtualDocumentList({
 }
 
 export function SidebarLibrary({ showDocuments = true }: { showDocuments?: boolean }) {
+  const browsing = useShell((s) => s.view === 'spaces' || s.view === 'space')
+  const list = useSpaceList()
   const status = useShell((s) => s.status)
   const spaces = useShell((s) => s.spaces)
   const documents = useShell((s) => s.documents)
@@ -413,7 +420,7 @@ export function SidebarLibrary({ showDocuments = true }: { showDocuments?: boole
 
   async function handleDeleteSpace(target: CourseSpace) {
     if (pendingDelete) return
-    if ((documentsBySpace.get(target.id)?.length ?? 0) > 0) {
+    if (!showDocuments || (documentsBySpace.get(target.id)?.length ?? 0) > 0) {
       setConfirm({ type: 'space', id: target.id })
       return
     }
@@ -445,7 +452,11 @@ export function SidebarLibrary({ showDocuments = true }: { showDocuments?: boole
       <ErrorBanner />
       <section className="library-section" aria-label="我的空间">
         <div className="section-header">
-          <h2>我的空间</h2>
+          {showDocuments ? <h2>我的空间</h2> : (
+            <h2><Button className="spaces-heading" onClick={() => useShell.getState().navigate('spaces')}>
+              我的空间
+            </Button></h2>
+          )}
           <button
             type="button"
             className="row-action add-space"
@@ -460,19 +471,25 @@ export function SidebarLibrary({ showDocuments = true }: { showDocuments?: boole
         </div>
         {creating && (
           <NewSpaceForm
+            showHome={!showDocuments}
+            semesterId={list.selected?.id}
             key={formInstance}
             instanceId={formInstance}
             onBusyChange={setFormBusy}
             onDone={handleFormDone}
           />
         )}
+        {browsing && spaces.length > 0 && <SpaceShortcuts list={list} />}
         {spaces.length === 0 ? (
-          !creating && <p className="empty-state">还没有资料空间</p>
+          !creating && <p className="empty-state">{showDocuments ? '还没有资料空间' : '还没有空间'}</p>
+        ) : browsing && !list.visible.length ? (
+          <p className="empty-state">当前筛选下没有空间</p>
         ) : (
-          spaces.map((space) => (
+          (browsing ? list.visible : spaces).map((space) => (
             <SpaceRow
               key={space.id}
-              showSelection={showDocuments}
+              showSelection={showDocuments || browsing}
+              reader={showDocuments}
               space={space}
               documentCount={documentsBySpace.get(space.id)?.length ?? 0}
               confirming={confirm?.type === 'space' && confirm.id === space.id}

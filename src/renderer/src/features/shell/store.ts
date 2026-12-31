@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { organize } from '../spaces/organizer.ts'
 import { saveSelection } from '../library/selectionStorage.ts'
 import { travel, visit, type Direction, type Navigation } from './navigation.ts'
 import type { Area, Destination, Editor } from '../workspace/entries.ts'
@@ -37,6 +38,7 @@ interface ShellState extends Navigation {
   previewOpen: boolean
   move: (direction: Direction) => void
   editor?: Editor
+  quickRecord: () => void
   assistantOpen: boolean
   settingsPage: 'appearance' | 'models' | 'keyboard'
   navigate: (view: Destination, area?: Area, day?: string) => void
@@ -88,6 +90,10 @@ export const useShell = create<ShellState>((set, get) => ({
   previewOpen: false,
   assistantOpen: false,
   settingsPage: 'models',
+  quickRecord() {
+    const { spaces, projectId, area } = get()
+    set({ editor: { kind: 'journal', projectId, area: spaces.find((s) => s.id === projectId)?.category ?? area } })
+  },
   navigate(view, area, day) {
     const state = get()
     if (state.previewOpen) return
@@ -95,6 +101,9 @@ export const useShell = create<ShellState>((set, get) => ({
       ? { view, documentId: state.documentId, spaceId: state.spaceId }
       : { view, area, day }
     set(visit(state, route))
+    if (view === 'reader' && state.spaceId) {
+      void organize({ action: 'visit', spaceId: state.spaceId, documentId: state.documentId })
+    }
   },
   move(direction) {
     const state = get()
@@ -102,6 +111,10 @@ export const useShell = create<ShellState>((set, get) => ({
     const next = travel(state, direction)
     if (!next) return
     set(next)
+    if (next.projectId) void organize({ action: 'visit', spaceId: next.projectId })
+    if (next.view === 'reader' && next.spaceId) {
+      void organize({ action: 'visit', spaceId: next.spaceId, documentId: next.documentId })
+    }
     if (next.view === 'reader') saveSelection({ spaceId: next.spaceId, documentId: next.documentId })
   },
   dispatchSelectionAction(event) {
@@ -157,6 +170,7 @@ export const useShell = create<ShellState>((set, get) => ({
     const pendingJump = { id: crypto.randomUUID(), target, highlightId, rects }
     if (documentId === get().documentId) {
       set({ ...visit(get(), { view: 'reader', spaceId, documentId }), pendingJump })
+      if (spaceId) void organize({ action: 'visit', spaceId, documentId })
       return
     }
     try {
@@ -189,6 +203,7 @@ export const useShell = create<ShellState>((set, get) => ({
         documents: updated,
       })
       saveSelection({ spaceId: dest, documentId })
+      void organize({ action: 'visit', spaceId: dest, documentId })
     } catch {
       if (valid()) set({ actionError: '无法定位引用的文档，请检查资料库。' })
     }

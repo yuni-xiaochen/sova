@@ -124,7 +124,7 @@ export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace:
         {status === 'ready' && (
           <Button className="context-add" disabled={creating} onClick={newSpace}>
             {spaces.length ? <Plus /> : <FolderPlus />}
-            {spaces.length ? '新建资料空间' : '创建第一个空间'}
+            {spaces.length ? '新建个人空间' : '创建第一个空间'}
           </Button>
         )}
       </section>
