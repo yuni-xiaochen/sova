@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase } from './migrations.ts'
-import { createClient, createRepository, expectCode, workspace, writePdf } from './test-harness.ts'
+import { createClient, createRepository, expectCode, restoreV6, workspace, writePdf } from './test-harness.ts'
 
 const record = { title: '第一次演出', body: '私人复盘', tags: ['sova:journal', '民乐', 'sova:area:interest'] }
 const day = '2024-02-29'
@@ -21,6 +21,7 @@ it('upgrades v5 in place, leaves unknown completion dates unknown, preserves evi
   const goal = await old.createCard({ ...record, tags: ['sova:goal', 'sova:done'] })
   await old.close()
   const db = openDatabase(join(dir, 'sova.db'))
+  restoreV6(db)
   db.exec('DROP TABLE card_dates; DELETE FROM schema_migrations WHERE version=6; PRAGMA user_version=5')
   db.close()
   const client = createClient(dir)

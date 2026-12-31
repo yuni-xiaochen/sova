@@ -44,6 +44,12 @@ if (typeof dbPath !== 'string' || !dbPath) {
       [M in StorageMethod]: (...args: Parameters<StorageRpcApi[M]>) => ReturnType<StorageRpcApi[M]>
     }
     const handlers: HandlerMap = {
+      listAchievements: async (request) => repository.portfolio.listAchievements(request),
+      getAchievement: async (request) => repository.portfolio.getAchievement(request),
+      saveAchievement: async (request) => repository.portfolio.saveAchievement(request),
+      deleteAchievement: async (request) => repository.portfolio.deleteAchievement(request),
+      findMaterials: async (request) => repository.portfolio.findMaterials(request),
+      evidenceImpact: async (request) => repository.portfolio.evidenceImpact(request),
       listSpaces: async () => repository.listSpaces(),
       spaceOrganizer: async () => repository.spaceOrganizer(),
       organizeSpace: async (request) => repository.organizeSpace(request),

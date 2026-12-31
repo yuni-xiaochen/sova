@@ -1,3 +1,4 @@
+import { Portfolio } from './portfolio.ts'
 import { calendar, home, joinedCards, listDatedCards, timeline, writeDate } from './timeline.ts'
 import type { CalendarQuery, TimelineQuery } from '../../shared/timeline.ts'
 import type { SpaceChange } from '../../shared/spaces.ts'
@@ -49,9 +50,11 @@ function notFound(message: string) {
 export class StorageRepository {
   private readonly db: Database.Database
   private closed = false
+  readonly portfolio: Portfolio
 
   constructor(dbPath: string) {
     this.db = openDatabase(dbPath)
+    this.portfolio = new Portfolio(this.db, (action) => this.run(action))
   }
 
   private run<T>(action: () => T): T {

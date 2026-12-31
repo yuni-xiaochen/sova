@@ -1,3 +1,4 @@
+export * from './portfolio.ts'
 export * from './document.ts'
 export * from './spaces.ts'
 export * from './timeline.ts'

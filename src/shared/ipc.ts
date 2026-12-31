@@ -1,3 +1,7 @@
+import type {
+  Achievement, PortfolioItem, PortfolioPage, PortfolioQuery, SaveAchievement, RemoveAchievement,
+  Material, MaterialQuery, ImpactQuery,
+} from './portfolio.ts'
 import type { AgentStreamEvent, AgentTurnRequest } from './agent.ts'
 import type { Highlight, HighlightColor } from './annotation.ts'
 import type { SpaceChange, SpaceOrganizer } from './spaces.ts'
@@ -204,6 +208,12 @@ export const IPC_INVOKE_CHANNELS = {
   highlightsCreate: 'highlights.create',
   highlightsUpdate: 'highlights.update',
   highlightsDelete: 'highlights.delete',
+  portfolioList: 'portfolio.list',
+  portfolioGet: 'portfolio.get',
+  portfolioSave: 'portfolio.save',
+  portfolioDelete: 'portfolio.delete',
+  portfolioMaterials: 'portfolio.materials',
+  portfolioImpact: 'portfolio.impact',
   cardsList: 'cards.list',
   cardsGet: 'cards.get',
   cardsTimeline: 'cards.timeline',
@@ -242,6 +252,12 @@ export interface IpcInvokeContract {
   'highlights.create': InvokeSpec<CreateHighlightRequest, Highlight>
   'highlights.update': InvokeSpec<UpdateHighlightRequest, Highlight>
   'highlights.delete': InvokeSpec<DeleteHighlightRequest, DeleteEntityResponse>
+  'portfolio.list': InvokeSpec<PortfolioQuery, PortfolioPage>
+  'portfolio.get': InvokeSpec<PortfolioItem, Achievement | null>
+  'portfolio.save': InvokeSpec<SaveAchievement, Achievement>
+  'portfolio.delete': InvokeSpec<RemoveAchievement, DeleteEntityResponse>
+  'portfolio.materials': InvokeSpec<MaterialQuery, Material[]>
+  'portfolio.impact': InvokeSpec<ImpactQuery, number>
   'cards.list': InvokeSpec<ListCardsRequest & { day?: string }, KnowledgeCard[]>
   'cards.get': InvokeSpec<{ cardId: string }, KnowledgeCard>
   'cards.timeline': InvokeSpec<TimelineQuery, TimelinePage>
