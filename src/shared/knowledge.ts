@@ -1,5 +1,12 @@
 import type { DocumentAnchor } from './document.ts'
 
+export interface EventMetadata {
+  day: string
+  inferred: boolean
+  milestone: boolean
+  completedAt?: string
+}
+
 // Legacy sources may identify a page without quoting text.
 export interface CardSourceRef extends Omit<DocumentAnchor, 'exactQuote'> {
   documentTitle: string
@@ -9,6 +16,8 @@ export interface CardSourceRef extends Omit<DocumentAnchor, 'exactQuote'> {
 }
 
 export interface KnowledgeCard {
+  /** Null keeps a detached PDF card with reserved tags out of the personal timeline. */
+  event?: EventMetadata | null
   id: string
   title: string
   /** Markdown + LaTeX body */

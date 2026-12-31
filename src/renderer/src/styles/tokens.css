@@ -152,6 +152,7 @@
   --duration-fast: 120ms;
   --duration-base: 200ms;
   --duration-slow: 300ms;
+  --duration-record-focus: 1800ms;
   --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);

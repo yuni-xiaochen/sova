@@ -63,7 +63,7 @@ it('upgrades an existing library without inferring links or changing records and
   await reopened.organizeSpace({ action: 'favorite', spaceId, value: false })
   expect(await reopened.organizeSpace({ action: 'clearRecent' })).toMatchObject({ links: [], favorites: [], recent: [] })
   expect(await reopened.listSpaces()).toEqual([space, other])
-  expect(await reopened.listCards({})).toEqual([card])
+  expect(await reopened.listCards({})).toEqual([{ ...card, event: { ...card.event, inferred: true } }])
   expect(await reopened.listHighlightsByDocument({ documentId })).toEqual([mark])
   expect(await reopened.listDocuments({})).toMatchObject([{ id: documentId, lastReadPage: 6 }])
 })

@@ -5,6 +5,7 @@ import {
 import { Fragment, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { openSpace, selectDocument } from '../library/actions.ts'
+import { Timeline } from '../timeline/Timeline.tsx'
 import { SpacePage } from '../spaces/SpacePage.tsx'
 import { useShell } from '../shell/store.ts'
 import { useToday } from './ContextPane.tsx'
@@ -26,15 +27,16 @@ const prompts: Record<Area, [string, string, string]> = {
 }
 
 function edit(editor: Editor) {
-  useShell.setState({ editor })
+  if (editor.kind === 'journal') useShell.getState().quickRecord(editor)
+  else useShell.setState({ editor })
 }
 
 const pageSize = 20
 
-function List({ entries, empty, byMonth, art }: {
+function List({ entries, empty, art, grouped }: {
   entries: Entry[]
   empty: string
-  byMonth?: boolean
+  grouped?: boolean
   art?: 'plane' | 'book' | 'sunrise'
 }) {
   const page = useShell((s) => s.listPage)
@@ -48,20 +50,18 @@ function List({ entries, empty, byMonth, art }: {
       {art && <Sketch kind={art} />}{empty}
     </p>
   )
-  const visible = entries.slice(index * pageSize, (index + 1) * pageSize)
+  const ordered = grouped ? [...entries.filter((entry) => entry.kind !== 'knowledge'),
+    ...entries.filter((entry) => entry.kind === 'knowledge')] : entries
+  const visible = ordered.slice(index * pageSize, (index + 1) * pageSize)
   return (
     <>
-      {visible.map((entry, i) => {
-        const month = entry.day.slice(0, 7)
-        return (
-          <Fragment key={entry.card.id}>
-            {byMonth && month && month !== visible[i - 1]?.day.slice(0, 7) && (
-              <h2 className="journal-month">{month.slice(0, 4)} 年 {Number(month.slice(5))} 月</h2>
-            )}
-            <EntryRow entry={entry} />
-          </Fragment>
-        )
-      })}
+      {visible.map((entry, i) => (
+        <Fragment key={entry.card.id}>
+          {grouped && (i === 0 || (entry.kind === 'knowledge' && visible[i - 1].kind !== 'knowledge')) &&
+            <h2 className="entry-group">{entry.kind === 'knowledge' ? '知识卡片' : '经历与目标'}</h2>}
+          <EntryRow entry={entry} />
+        </Fragment>
+      ))}
       {last > 0 && (
         <div className="entry-pages">
           <Button disabled={!index} onClick={() => setPage(index - 1)}>上一页</Button>
@@ -74,6 +74,7 @@ function List({ entries, empty, byMonth, art }: {
 }
 
 function Templates({ area }: { area?: Area }) {
+  const projectId = useShell((s) => s.timelineFilter?.spaceId)
   return (
     <div className="template-list">
       {(area ? [area] : areaKeys).map((key) => {
@@ -81,7 +82,7 @@ function Templates({ area }: { area?: Area }) {
         const [title, hint, template] = prompts[key]
         return (
           <button key={key} className="control template-row" onClick={() =>
-            edit({ kind: 'journal', area: key, template })
+            edit({ kind: 'journal', area: key, template, projectId })
           }>
             <Icon /><strong>{title}</strong><span>{hint}</span><ArrowUpRight />
           </button>
@@ -98,10 +99,17 @@ function Lookup({ entries }: { entries: Entry[] }) {
   const spaces = useShell((s) => s.spaces)
   const found = useMemo(() => term ? spaces.filter((space) => space.name.toLowerCase().includes(term)) : [], [spaces, term])
   const matches = useMemo(() => {
-    const cards = entries.filter(({ card, area }) =>
-      [card.title, card.body, area ? areas[area] : '', ...(card.tags ?? []).filter((tag) => !tag.startsWith('sova:'))]
-        .some((value) => value.toLowerCase().includes(term)),
-    )
+    const exact: Entry[] = []
+    const partial: Entry[] = []
+    for (const entry of entries) {
+      const { card, area } = entry
+      const title = card.title.toLowerCase()
+      if (title === term) exact.push(entry)
+      else if (title.includes(term) || card.body?.toLowerCase().includes(term) ||
+        card.event?.day.includes(term) || (area && areas[area].includes(term)) ||
+        card.tags?.some((tag) => !tag.startsWith('sova:') && tag.toLowerCase().includes(term))) partial.push(entry)
+    }
+    const cards = exact.concat(partial)
     const files = docs.filter((doc) => doc.title.toLowerCase().includes(term))
     return { cards, files }
   }, [term, entries, docs])
@@ -130,8 +138,7 @@ function Lookup({ entries }: { entries: Entry[] }) {
       ))}
       {!matches.files.length && <p className="workspace-quiet">没有匹配的资料</p>}
       {matches.files.length > 10 && <p className="workspace-quiet">显示前 10 份资料，输入更完整的标题可缩小范围。</p>}
-      <h2>目标、记录与知识卡片</h2>
-      <List key={term} entries={matches.cards} empty="没有匹配的内容" />
+      <List grouped key={term} entries={matches.cards} empty="没有匹配的内容" />
     </>
   )
 }
@@ -140,11 +147,14 @@ export function Workspace({ data }: { data: ReturnType<typeof useEntries> }) {
   const { failed, loading } = data
   const view = useShell((s) => s.view)
   const today = useToday()
+  const area = useShell((s) => s.area)
+  const day = useShell((s) => s.day)
   const scroller = useRef<HTMLElement>(null)
   const page = useShell((s) => s.listPage)
   useLayoutEffect(() => {
     if (scroller.current && !loading && !failed) scroller.current.scrollTop = useShell.getState().scrollTop
   }, [loading, failed, page])
+  if (view === 'journal' && !day) return <Timeline templates={<Templates area={area} />} />
   return (
     <section className="workspace-scroll" ref={scroller}
       onScroll={(event) => useShell.setState({ scrollTop: event.currentTarget.scrollTop })}>
@@ -177,7 +187,7 @@ function Collection({ data, today }: { data: ReturnType<typeof useEntries>; toda
             {overview && <p>{date}</p>}
           </div>
           {view !== 'search' && (
-            <Button className="solid" onClick={() => edit({ kind, area })}>
+            <Button className="solid" onClick={() => edit({ kind, area, day })}>
               <Plus />{kind === 'goal' ? '添加目标' : kind === 'knowledge' ? '新建卡片' : '写记录'}
             </Button>
           )}
@@ -228,7 +238,9 @@ function Collection({ data, today }: { data: ReturnType<typeof useEntries>; toda
               {areas[area]}<X />
             </Button>}
             {day && <Button className="filter-chip" onClick={() => navigate(view, area)}>{day}<X /></Button>}
-            {kind === 'goal' ? (
+            {day ? (
+              <List grouped entries={entries} art="sunrise" empty="这一天还没有记录" />
+            ) : kind === 'goal' ? (
               <>
                 <div className="goal-filters">
                   <Button aria-pressed={!finished} onClick={() => navigate('goals', area)}>进行中 {active.length}</Button>
@@ -238,15 +250,8 @@ function Collection({ data, today }: { data: ReturnType<typeof useEntries>; toda
                   empty={finished ? '还没有已完成的目标' : '没有进行中的目标'} />
               </>
             ) : (
-              <List byMonth={view === 'journal' && !day}
-                art={view === 'knowledge' ? 'book' : 'sunrise'}
-                entries={day ? entries.filter((entry) => entry.day === day)
-                  : view === 'knowledge' ? entries.filter((entry) => entry.kind === 'knowledge') : records}
-                empty={day ? '当天没有创建记录或目标' : view === 'knowledge'
-                  ? '新建卡片，或在阅读资料时选中文字保存到这里。' : '还没有记录'} />
-            )}
-            {view === 'journal' && !day && (
-              <section className="home-section"><h2>记录模板</h2><Templates area={area} /></section>
+              <List art="book" entries={entries.filter((entry) => entry.kind === 'knowledge')}
+                empty="新建卡片，或在阅读资料时选中文字保存到这里。" />
             )}
           </>
         )}

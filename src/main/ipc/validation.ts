@@ -137,6 +137,12 @@ const agentTurn = shape({
   currentPage: optional(positive),
 })
 const day: Check = (value) => text(value) && validDay(value)
+const flag: Check = (value) => typeof value === 'boolean'
+const event = optional(shape({ day: optional(day), milestone: optional(flag) }))
+const calendarFilters = {
+  area: optional(oneOf('course', 'research', 'career', 'exam', 'interest')),
+  spaceId: optional(nonempty), milestonesOnly: optional(flag),
+}
 const changes = [
   shape({ action: oneOf('saveSemester'), id: optional(nonempty), name: nonempty, startsOn: day, endsOn: day }),
   shape({ action: oneOf('deleteSemester'), semesterId: nonempty }),
@@ -188,10 +194,19 @@ const checks = {
     linkedCardId: optional(nullable(nonempty)),
   }),
   'highlights.delete': shape({ highlightId: nonempty }),
-  'cards.list': shape(filters),
+  'cards.list': shape({ ...filters, day: optional(day) }),
+  'cards.get': shape({ cardId: nonempty }),
+  'cards.home': shape({ day }),
+  'cards.calendar': shape({ from: day, to: day, ...calendarFilters, personalOnly: optional(flag) }),
+  'cards.timeline': shape({
+    ...calendarFilters, from: optional(day), to: optional(day),
+    limit: optional((v) => natural(v) && v > 0 && v <= 100),
+    cursor: optional(shape({ day, id: nonempty })),
+  }),
   'cards.search': shape({ ...filters, query: text, limit: optional(positive) }),
-  'cards.create': shape({ title: nonempty, body: text, ...links, source: optional(source) }),
+  'cards.create': shape({ title: nonempty, body: text, ...links, source: optional(source), event }),
   'cards.update': shape({
+    event,
     cardId: nonempty,
     title: optional(nonempty),
     body: optional(text),

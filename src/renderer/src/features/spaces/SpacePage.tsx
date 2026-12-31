@@ -130,7 +130,10 @@ function Project({ space, data }: { space: CourseSpace; data: Data }) {
   const files = overview && resume ? docs.filter((d) => d.id !== resume.id) : docs
   const tasks = overview ? goals.filter((entry) => !isComplete(entry.card)) : goals
   const show = (spaceTab: Tab) => useShell.setState({ spaceTab, listPage: 0, scrollTop: 0, focusedId: undefined })
-  const create = (kind: 'journal' | 'goal') => useShell.setState({ editor: { kind, area: space.category, projectId: space.id } })
+  const create = (kind: 'journal' | 'goal') => {
+    if (kind === 'journal') useShell.getState().quickRecord()
+    else useShell.setState({ editor: { kind, area: space.category, projectId: space.id } })
+  }
   const Icon = areaIcons[space.category] ?? BookOpen
   const more = (name: Tab, count: number) => overview && count > 4 &&
     <Button onClick={() => show(name)}>全部 {count} 项<ChevronRight /></Button>

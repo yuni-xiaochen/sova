@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, BookOpen, ChevronRight, Plus, RefreshCw, Route, SquarePen } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, BookOpen, ChevronRight, History, Plus, RefreshCw, Route, SquarePen } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../components/ui/Button.tsx'
 import { loadLibrary, selectDocument } from '../library/actions.ts'
@@ -33,7 +33,7 @@ function Inspirations() {
       </header>
       {questions[index].map(([art, label, question]) => (
         <button className="control prompt-line" key={label}
-          onClick={() => useShell.setState({ editor: { kind: 'journal', template: question + '\n\n' } })}>
+          onClick={() => useShell.getState().quickRecord({ template: question + '\n\n' })}>
           <Sketch kind={art} /><strong>{label}</strong><span>{question}</span><ArrowUpRight />
         </button>
       ))}
@@ -49,8 +49,10 @@ export function Today({ data, date }: { data: ReturnType<typeof useEntries>; dat
   const day = localDay(date)
   const summary = useMemo(() => todaySummary(data.entries, documents, day, selected),
     [data.entries, documents, day, selected])
-  const { goals, goalCount, doc, previous, notes, noteCount } = summary
-  const empty = status === 'ready' && !data.loading && !data.failed && summary.empty
+  const { goals, doc, previous, notes } = summary
+  const { goalCount, noteCount } = data.home ?? summary
+  const memory = data.home?.memory
+  const empty = status === 'ready' && !data.loading && !data.failed && summary.empty && !data.home?.hasCards
   const waiting = status === 'loading' || data.loading
   return (
     <div className="workspace-page today-page">
@@ -63,7 +65,7 @@ export function Today({ data, date }: { data: ReturnType<typeof useEntries>; dat
           </time>
           <h1>今天</h1>
           <div className="today-actions">
-            <Button className="solid" onClick={() => useShell.setState({ editor: { kind: 'journal' } })}>
+            <Button id="today-record" className="solid" onClick={() => useShell.getState().quickRecord()}>
               <SquarePen />记一件事
             </Button>
             {empty && <Button className="preview-start" onClick={() => useShell.setState({ previewOpen: true })}>
@@ -96,7 +98,7 @@ export function Today({ data, date }: { data: ReturnType<typeof useEntries>; dat
               </Button>}
             </section>
           )}
-          {status === 'ready' && (doc || (previous && !data.failed)) && (
+          {status === 'ready' && (doc || (previous && previous.card.id !== memory?.id && !data.failed)) && (
             <section className="today-section">
               <header><h2>继续上次工作</h2></header>
               {doc ? (
@@ -113,11 +115,23 @@ export function Today({ data, date }: { data: ReturnType<typeof useEntries>; dat
           {!data.failed && (
             <section className="today-section">
               <header>
-                <h2>今天写下的{noteCount > 0 && <span>{noteCount}</span>}</h2>
+                <h2>今天的记录{noteCount > 0 && <span>{noteCount}</span>}</h2>
                 <Button onClick={() => navigate('journal', undefined, day)}>查看当天<ChevronRight /></Button>
               </header>
               {notes.map((entry) => <EntryRow entry={entry} key={entry.card.id} today />)}
               {!noteCount && <p className="workspace-quiet">今天的成长记录和知识卡片会留在这里。</p>}
+            </section>
+          )}
+          {!data.failed && memory && (
+            <section className="today-section">
+              <header><h2>往年今天</h2></header>
+              <Button className="lookup-file memory-link" onClick={() => {
+                navigate('journal', undefined, memory.day)
+                useShell.setState({ focusedId: memory.id, inspectorCollapsed: false })
+              }}>
+                <History /><span className="truncate">{memory.title}</span>
+                <time dateTime={memory.day}>{memory.day.slice(0, 4)} 年</time><ChevronRight />
+              </Button>
             </section>
           )}
         </>

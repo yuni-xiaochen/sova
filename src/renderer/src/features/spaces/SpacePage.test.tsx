@@ -137,6 +137,7 @@ it('finds a space outside the active semester, isolates records, and restores th
   expect(screen.getByText('阅读至第 4 页')).toBeVisible()
   fireEvent.click(main().getByRole('button', { name: '记录' }))
   fireEvent.click(main().getByRole('button', { name: '写记录' }))
+  fireEvent.click(await screen.findByRole('button', { name: '分类与空间' }))
   expect(await screen.findByLabelText('所属空间')).toHaveValue('art')
   fireEvent.change(screen.getByLabelText('标题'), { target: { value: '第一次拍星空' } })
   fireEvent.click(screen.getByRole('button', { name: '保存' }))

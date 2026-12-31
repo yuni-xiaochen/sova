@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 interface Migration {
   version: number
@@ -174,6 +174,35 @@ const MIGRATIONS: Migration[] = [
         space_id TEXT NOT NULL UNIQUE REFERENCES spaces(id) ON DELETE CASCADE,
         document_id TEXT REFERENCES documents(id) ON DELETE SET NULL
       );
+    `,
+  },
+  {
+    version: 6,
+    name: 'card_dates',
+    sql: `
+      CREATE TABLE card_dates (
+        card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('journal','goal','knowledge')),
+        inferred INTEGER NOT NULL,
+        milestone INTEGER NOT NULL DEFAULT 0,
+        done INTEGER NOT NULL DEFAULT 0,
+        completed_at TEXT
+      );
+      INSERT INTO card_dates (card_id, day, kind, inferred, done)
+        SELECT id, coalesce(date(created_at,'localtime'), ''), kind, 1,
+          kind='goal' AND EXISTS(SELECT 1 FROM card_tags WHERE card_id=id AND tag='sova:done')
+        FROM (
+          SELECT id, created_at, CASE
+            WHEN source_document_id IS NOT NULL THEN 'knowledge'
+            WHEN EXISTS(SELECT 1 FROM card_tags WHERE card_id=id AND tag='sova:goal') THEN 'goal'
+            WHEN EXISTS(SELECT 1 FROM card_tags WHERE card_id=id AND tag='sova:journal') THEN 'journal'
+            ELSE 'knowledge' END AS kind
+          FROM cards
+        );
+      CREATE INDEX idx_card_dates_day ON card_dates(day DESC, card_id DESC);
+      CREATE INDEX idx_card_dates_kind ON card_dates(kind, done, day DESC, card_id DESC);
+      CREATE INDEX idx_card_dates_anniversary ON card_dates(substr(day,6), day DESC, card_id DESC);
     `,
   },
 ]

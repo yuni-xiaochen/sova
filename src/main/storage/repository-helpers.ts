@@ -51,6 +51,11 @@ export interface HighlightRow {
 }
 
 export interface CardRow {
+  day?: string
+  kind?: 'knowledge' | 'journal' | 'goal'
+  milestone?: number
+  inferred?: number
+  completed_at?: string | null
   id: string
   title: string
   body: string
@@ -227,6 +232,15 @@ export function mapCard(row: CardRow): KnowledgeCard {
     relatedCardIds: parseStringArray(row.related_card_ids_json),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  }
+  if (row.day !== undefined && row.kind !== 'knowledge') {
+    card.event = {
+      day: row.day, inferred: !!row.inferred, milestone: !!row.milestone,
+      ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+    }
+  } else if (row.kind === 'knowledge' && !row.source_document_id &&
+    (card.tags.includes('sova:journal') || card.tags.includes('sova:goal'))) {
+    card.event = null
   }
   if (row.source_document_id !== null) {
     const source: CardSourceRef = {
