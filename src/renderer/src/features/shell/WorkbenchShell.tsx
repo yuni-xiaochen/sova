@@ -10,6 +10,7 @@ import { SidebarPane } from './SidebarPane.tsx'
 import { useShell, watchTheme } from './store.ts'
 import { ContextPane } from '../workspace/ContextPane.tsx'
 import { EntryEditor } from '../workspace/EntryEditor.tsx'
+import { RecordFeedback } from '../workspace/RecordFeedback.tsx'
 import { Workspace } from '../workspace/Workspace.tsx'
 import { ActivityRail, WorkspaceHeader } from '../workspace/WorkspaceNav.tsx'
 import { useEntries } from '../workspace/useEntries.ts'
@@ -193,11 +194,12 @@ export function WorkbenchShell() {
       </div>
       {settingsOpen && <Suspense fallback={null}><ModelSettingsDialog /></Suspense>}
       {editor && <EntryEditor editor={editor} />}
+      <RecordFeedback />
       <SemesterDialog />
-      {previewOpen && <PreviewDialog onExit={(record) => useShell.setState({
-        previewOpen: false,
-        editor: record ? { kind: 'journal' } : undefined,
-      })} />}
+      {previewOpen && <PreviewDialog onExit={(record) => {
+        useShell.setState({ previewOpen: false })
+        if (record) useShell.getState().quickRecord({})
+      }} />}
     </Tooltip.Provider>
   )
 }

@@ -41,6 +41,7 @@ function activate(state: Navigation, next: Visit) {
     ...next,
     projectId: next.projectId,
     spaceTab: next.spaceTab,
+    savedRecord: undefined,
     pendingJump: undefined,
     assistantOpen: false,
     selectionVersion: state.selectionVersion + 1,

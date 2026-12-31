@@ -33,7 +33,7 @@ function Inspirations() {
       </header>
       {questions[index].map(([art, label, question]) => (
         <button className="control prompt-line" key={label}
-          onClick={() => useShell.setState({ editor: { kind: 'journal', template: question + '\n\n' } })}>
+          onClick={() => useShell.getState().quickRecord({ template: question + '\n\n' })}>
           <Sketch kind={art} /><strong>{label}</strong><span>{question}</span><ArrowUpRight />
         </button>
       ))}
@@ -63,7 +63,7 @@ export function Today({ data, date }: { data: ReturnType<typeof useEntries>; dat
           </time>
           <h1>今天</h1>
           <div className="today-actions">
-            <Button className="solid" onClick={() => useShell.setState({ editor: { kind: 'journal' } })}>
+            <Button id="today-record" className="solid" onClick={() => useShell.getState().quickRecord()}>
               <SquarePen />记一件事
             </Button>
             {empty && <Button className="preview-start" onClick={() => useShell.setState({ previewOpen: true })}>

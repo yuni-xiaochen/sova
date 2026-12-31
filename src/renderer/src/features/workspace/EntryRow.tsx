@@ -1,5 +1,5 @@
 import { Circle, CircleCheck, Layers, NotebookText } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useShell } from '../shell/store.ts'
 import { areas, isComplete, toggleStatus, type Entry } from './entries.ts'
 
@@ -7,6 +7,13 @@ export function EntryRow({ entry, today = false }: { entry: Entry; today?: boole
   const { card, area, kind, day } = entry
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const fresh = useShell((s) => s.savedRecord?.id === card.id ? s.savedRecord.reveal ? 'reveal' : 'saved' : undefined)
+  useEffect(() => {
+    if (fresh !== 'reveal') return
+    button.current?.focus({ preventScroll: true })
+    button.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [fresh])
   const completed = isComplete(card)
   async function toggle() {
     if (busy) return
@@ -26,7 +33,7 @@ export function EntryRow({ entry, today = false }: { entry: Entry; today?: boole
   }
   const Icon = kind === 'knowledge' ? Layers : NotebookText
   return (
-    <div className="entry-row" data-complete={completed}>
+    <div className="entry-row" data-complete={completed} data-fresh={fresh}>
       {kind === 'goal' ? (
         <button className="control icon-button" disabled={busy} aria-pressed={completed}
           aria-label={(completed ? '重新开启 ' : '完成 ') + card.title}
@@ -34,7 +41,7 @@ export function EntryRow({ entry, today = false }: { entry: Entry; today?: boole
           {completed ? <CircleCheck /> : <Circle />}
         </button>
       ) : <Icon />}
-      <button className="control entry-open" onFocus={() => useShell.setState({ focusedId: card.id })}
+      <button ref={button} className="control entry-open" onFocus={() => useShell.setState({ focusedId: card.id })}
         onClick={() => useShell.setState({ editor: entry, focusedId: card.id })} title={card.title}>
         <span className="truncate">{card.title}</span>
         {area && <small>{areas[area]}</small>}

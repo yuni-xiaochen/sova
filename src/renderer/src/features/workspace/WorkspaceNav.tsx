@@ -28,7 +28,7 @@ export function ActivityRail() {
     <nav className="activity-rail" aria-label="工作区切换">
       <IconButton label="工作台" aria-pressed={!reading && view !== 'knowledge' && view !== 'space' && view !== 'spaces'}
         onClick={() => navigate('today')}><House /></IconButton>
-      <IconButton label="快速记录" onClick={() => useShell.getState().quickRecord()}><SquarePen /></IconButton>
+      <IconButton id="quick-record" label="快速记录" onClick={() => useShell.getState().quickRecord()}><SquarePen /></IconButton>
       <IconButton label="个人空间" aria-pressed={view === 'spaces' || view === 'space'}
         onClick={() => navigate('spaces')}><FolderOpen /></IconButton>
       <IconButton label="资料阅读" aria-pressed={reading}

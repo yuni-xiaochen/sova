@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentStreamPushEvent, UpdateSettingsRequest } from '../../../../shared/ipc.ts'
 import { WorkbenchShell } from './WorkbenchShell.tsx'
@@ -464,6 +464,92 @@ it('offers capture on failure and retries cards without reloading documents', as
   expect(api.mock.calls.filter(([channel]) => channel === 'documents.list')).toHaveLength(1)
 })
 
+it('saves one title without a category, protects IME input and reveals the same private record', async () => {
+  const title = '第一次做社团主持'
+  const card = { id: 'journal-1', title, body: '', createdAt: new Date().toISOString(), tags: ['sova:journal'] }
+  let complete!: () => void
+  let saved = false
+  const create = vi.fn((_payload: unknown) => new Promise((resolve) => {
+    complete = () => { saved = true; resolve({ ok: true, data: card }) }
+  }))
+  vi.stubGlobal('sova', { on, invoke: async (key: string, payload: unknown) => {
+    if (key === 'cards.create') return create(payload)
+    if (key === 'cards.list') return { ok: true, data: saved ? [card] : [] }
+    if (key === 'spaces.list' || key === 'documents.list') return { ok: true, data: [] }
+    return invoke(key)
+  } })
+  render(<WorkbenchShell />)
+  fireEvent.click(await screen.findByRole('button', { name: '记一件事' }))
+  const input = await screen.findByLabelText('标题')
+  const submit = screen.getByRole('button', { name: '保存' })
+  expect(screen.queryByLabelText('所属空间')).toBeNull()
+  expect(screen.queryByText('我试了什么')).toBeNull()
+  fireEvent.change(input, { target: { value: '    ' } })
+  expect(submit).toBeDisabled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  fireEvent.change(input, { target: { value: ' ' + title + ' ' } })
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  expect(create).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  fireEvent.click(submit)
+  fireEvent.click(submit)
+  expect(submit).toBeDisabled()
+  expect(submit).toHaveTextContent('保存中')
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(create).toHaveBeenCalledWith({ title, body: '', tags: ['sova:journal'] })
+  await act(async () => complete())
+  const row = await screen.findByText(title)
+  expect(row.closest('.entry-row')).toHaveAttribute('data-fresh', 'saved')
+  expect(screen.getByText(/未分类/)).toHaveTextContent(localDay(new Date(card.createdAt)))
+  fireEvent.click(screen.getByRole('button', { name: '查看记录' }))
+  const main = () => within(screen.getByRole('main'))
+  await waitFor(() => expect(main().getByText(title).closest('button')).toHaveFocus())
+  expect(useShell.getState().focusedId).toBe(card.id)
+  expect(useShell.getState().day).toBe(localDay(new Date(card.createdAt)))
+  fireEvent.click(screen.getByLabelText('知识库'))
+  expect(main().queryByText(title)).toBeNull()
+  fireEvent.keyDown(window, { ctrlKey: true, key: 'k' })
+  fireEvent.change(screen.getByLabelText('搜索工作区'), { target: { value: '社团主持' } })
+  expect(await main().findByText(title)).toBeVisible()
+}, 15000)
+
+it('keeps historical filters, preserves a failed draft and reports its actual destination on retry', async () => {
+  const day = '2024-02-29'
+  const createdAt = '2026-01-02T00:01:00'
+  const create = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+    ok: true, data: { id: 'journal-2', createdAt },
+  })
+  vi.stubGlobal('sova', { on, invoke: async (key: string, payload: unknown) =>
+    key === 'cards.create' ? create(payload) : invoke(key) })
+  render(<WorkbenchShell />)
+  await screen.findByText('继续上次工作')
+  act(() => useShell.getState().navigate('journal', 'interest', day))
+  fireEvent.keyDown(window, { ctrlKey: true, key: 'n' })
+  const title = await screen.findByLabelText('标题')
+  const body = screen.getByLabelText('内容')
+  fireEvent.change(title, { target: { value: '参加主持' } })
+  fireEvent.change(body, { target: { value: '开场有点紧张' } })
+  fireEvent.click(screen.getByText('写作提示'))
+  fireEvent.click(screen.getByText('我试了什么'))
+  expect(body).toHaveValue('开场有点紧张\n\n我试了什么：')
+  fireEvent.click(screen.getByText('取消'))
+  fireEvent.click(await screen.findByText('继续编辑'))
+  fireEvent.click(screen.getByText('保存'))
+  await screen.findByText('保存失败，请重试。')
+  expect(title).toHaveValue('参加主持')
+  fireEvent.change(title, { target: { value: '第一次主持' } })
+  fireEvent.keyDown(body, { ctrlKey: true, key: 'Enter' })
+  expect(await screen.findByText('2026-01-02 · 校园实践')).toBeVisible()
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create).toHaveBeenLastCalledWith({
+    title: '第一次主持', body: '开场有点紧张\n\n我试了什么：', tags: ['sova:journal', 'sova:area:interest'],
+  })
+  expect(useShell.getState().day).toBe(day)
+  fireEvent.click(screen.getByText('查看记录'))
+  expect(useShell.getState()).toMatchObject({ day: '2026-01-02', area: 'interest' })
+}, 15000)
+
 it('reserves the canvas at narrow launch and can reveal the inspector on demand', async () => {
   vi.stubGlobal('innerWidth', 900)
   render(<WorkbenchShell />)
@@ -549,6 +635,7 @@ it('only creates the user’s own journal after leaving the example and explicit
     expect(api.mock.calls.some(([key]) => key === 'cards.create')).toBe(false)
     fireEvent.change(title, { target: { value: cancel ? '放弃' : '我学会了游泳' } })
     fireEvent.click(screen.getByText(cancel ? '取消' : '保存'))
+    if (cancel) fireEvent.click(await screen.findByText('放弃编辑'))
     await waitFor(() => expect(screen.queryByLabelText('标题')).toBeNull())
   }
   expect(api.mock.calls.filter(([key]) => key === 'cards.create')).toEqual([

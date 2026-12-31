@@ -38,7 +38,8 @@ interface ShellState extends Navigation {
   previewOpen: boolean
   move: (direction: Direction) => void
   editor?: Editor
-  quickRecord: () => void
+  quickRecord: (preset?: Pick<Editor, 'template' | 'area' | 'projectId'>) => void
+  savedRecord?: { id: string; day: string; area?: Area; projectId?: string; reveal?: boolean }
   assistantOpen: boolean
   settingsPage: 'appearance' | 'models' | 'keyboard'
   navigate: (view: Destination, area?: Area, day?: string) => void
@@ -90,9 +91,10 @@ export const useShell = create<ShellState>((set, get) => ({
   previewOpen: false,
   assistantOpen: false,
   settingsPage: 'models',
-  quickRecord() {
+  quickRecord(preset) {
     const { spaces, projectId, area } = get()
-    set({ editor: { kind: 'journal', projectId, area: spaces.find((s) => s.id === projectId)?.category ?? area } })
+    const context = preset ?? { projectId, area: spaces.find((s) => s.id === projectId)?.category ?? area }
+    set({ editor: { ...context, kind: 'journal' }, savedRecord: undefined })
   },
   navigate(view, area, day) {
     const state = get()

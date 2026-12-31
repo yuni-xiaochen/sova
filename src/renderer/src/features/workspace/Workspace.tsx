@@ -26,7 +26,8 @@ const prompts: Record<Area, [string, string, string]> = {
 }
 
 function edit(editor: Editor) {
-  useShell.setState({ editor })
+  if (editor.kind === 'journal') useShell.getState().quickRecord(editor)
+  else useShell.setState({ editor })
 }
 
 const pageSize = 20
