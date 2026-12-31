@@ -1,3 +1,4 @@
+import type Database from 'better-sqlite3'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +23,12 @@ export async function workspace() {
   const dir = await mkdtemp(join(tmpdir(), 'sova-storage-'))
   directories.push(dir)
   return dir
+}
+
+export function restoreV4(db: Database.Database) {
+  db.exec(`DROP TABLE recent_spaces; DROP TABLE favorite_spaces; DROP TABLE semester_selection;
+    DROP TABLE space_semesters; DROP TABLE semesters;
+    DELETE FROM schema_migrations WHERE version > 4; PRAGMA user_version=4`)
 }
 
 export function createRepository(dir: string, name = 'sova.db') {

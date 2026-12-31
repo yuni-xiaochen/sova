@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { parseRequest } from '../ipc/validation.ts'
 import { openDatabase } from './migrations.ts'
-import { createClient, workspace, writePdf } from './test-harness.ts'
+import { createClient, restoreV4, workspace, writePdf } from './test-harness.ts'
 
 const rect = { x: 0.1, y: 0.3, width: 0.4, height: 0.2 }
 
@@ -11,13 +11,15 @@ it('upgrades v3, round-trips rects via storage RPC and recovers damaged geometry
   const dir = await workspace()
   const file = join(dir, 'sova.db')
   const old = openDatabase(file)
+  restoreV4(old)
   old.exec(
-    'ALTER TABLE highlights DROP COLUMN rects_json; ALTER TABLE cards DROP COLUMN source_anchor_json; DELETE FROM schema_migrations WHERE version=4; PRAGMA user_version=3',
+    `ALTER TABLE highlights DROP COLUMN rects_json; ALTER TABLE cards DROP COLUMN source_anchor_json;
+     DELETE FROM schema_migrations WHERE version>=4; PRAGMA user_version=3`,
   )
   old.close()
   const db = openDatabase(file)
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(4)
+    expect(db.pragma('user_version', { simple: true })).toBe(5)
     const client = createClient(dir)
     const { path } = await writePdf(dir, 'book.pdf', 5)
     const space = await client.createSpace({ name: '学习', category: 'course' })
@@ -183,6 +185,7 @@ it('rejects off-page geometry and clips small positive overshoot on every source
 it.each([1, 2, 3, 4])('migrates a v%i database and can reopen it repeatedly', async (version) => {
   const file = join(await workspace(), 'sova.db')
   const db = openDatabase(file)
+  restoreV4(db)
   db.exec('ALTER TABLE cards DROP COLUMN source_anchor_json')
   if (version < 4) db.exec('ALTER TABLE highlights DROP COLUMN rects_json')
   if (version === 1) db.exec('DROP TABLE pending_secret_commits')
@@ -193,7 +196,7 @@ it.each([1, 2, 3, 4])('migrates a v%i database and can reopen it repeatedly', as
   for (let i = 0; i < 2; i++) {
     const reopened = openDatabase(file)
     try {
-      expect(reopened.pragma('user_version', { simple: true })).toBe(4)
+      expect(reopened.pragma('user_version', { simple: true })).toBe(5)
       expect(reopened.prepare('SELECT source_anchor_json FROM cards').all()).toEqual([])
       expect(reopened.prepare('SELECT rects_json FROM highlights').all()).toEqual([])
     } finally {

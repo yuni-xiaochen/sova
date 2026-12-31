@@ -1,3 +1,4 @@
+import type { SpaceChange, SpaceOrganizer } from '../../shared/spaces.ts'
 import type { Highlight } from '../../shared/annotation.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from '../../shared/document.ts'
 import type {
@@ -35,6 +36,8 @@ export interface DeleteSpaceStorageResult extends DeleteEntityResponse {
 
 export interface StorageRpcApi {
   listSpaces(): Promise<CourseSpace[]>
+  spaceOrganizer(): Promise<SpaceOrganizer>
+  organizeSpace(request: SpaceChange): Promise<SpaceOrganizer>
   createSpace(request: CreateSpaceRequest): Promise<CourseSpace>
   deleteSpace(request: DeleteSpaceRequest): Promise<DeleteSpaceStorageResult>
   getDocumentFile(

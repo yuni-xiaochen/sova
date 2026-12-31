@@ -1,4 +1,5 @@
 export * from './document.ts'
+export * from './spaces.ts'
 export * from './annotation.ts'
 export * from './knowledge.ts'
 export * from './provider.ts'

@@ -236,6 +236,8 @@ export function createStorageClient(options: StorageClientOptions): StorageServi
 
   return {
     listSpaces: () => call('listSpaces'),
+    spaceOrganizer: () => call('spaceOrganizer'),
+    organizeSpace: (request) => call('organizeSpace', request),
     createSpace: (request) => call('createSpace', request),
     deleteSpace: (request) => call('deleteSpace', request),
     getDocumentFile: (id) => call('getDocumentFile', id),
