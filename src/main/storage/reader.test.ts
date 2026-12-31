@@ -19,7 +19,7 @@ it('upgrades v3, round-trips rects via storage RPC and recovers damaged geometry
   old.close()
   const db = openDatabase(file)
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(5)
+    expect(db.pragma('user_version', { simple: true })).toBe(6)
     const client = createClient(dir)
     const { path } = await writePdf(dir, 'book.pdf', 5)
     const space = await client.createSpace({ name: '学习', category: 'course' })
@@ -196,7 +196,7 @@ it.each([1, 2, 3, 4])('migrates a v%i database and can reopen it repeatedly', as
   for (let i = 0; i < 2; i++) {
     const reopened = openDatabase(file)
     try {
-      expect(reopened.pragma('user_version', { simple: true })).toBe(5)
+      expect(reopened.pragma('user_version', { simple: true })).toBe(6)
       expect(reopened.prepare('SELECT source_anchor_json FROM cards').all()).toEqual([])
       expect(reopened.prepare('SELECT rects_json FROM highlights').all()).toEqual([])
     } finally {

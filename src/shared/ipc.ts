@@ -3,6 +3,7 @@ import type { Highlight, HighlightColor } from './annotation.ts'
 import type { SpaceChange, SpaceOrganizer } from './spaces.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from './document.ts'
 import type { CardSourceRef, KnowledgeCard } from './knowledge.ts'
+import type { EventChange, TimelineQuery, TimelinePage, CalendarQuery, HomeSnapshot } from './timeline.ts'
 
 export type IpcErrorCode =
   | 'INVALID_INPUT'
@@ -109,6 +110,7 @@ export interface CardSearchResult {
 }
 
 export interface CreateCardRequest {
+  event?: EventChange
   title: string
   body: string
   tags?: string[]
@@ -117,6 +119,7 @@ export interface CreateCardRequest {
 }
 
 export interface UpdateCardRequest {
+  event?: EventChange
   cardId: string
   title?: string
   body?: string
@@ -202,6 +205,10 @@ export const IPC_INVOKE_CHANNELS = {
   highlightsUpdate: 'highlights.update',
   highlightsDelete: 'highlights.delete',
   cardsList: 'cards.list',
+  cardsGet: 'cards.get',
+  cardsTimeline: 'cards.timeline',
+  cardsHome: 'cards.home',
+  cardsCalendar: 'cards.calendar',
   cardsSearch: 'cards.search',
   cardsCreate: 'cards.create',
   cardsUpdate: 'cards.update',
@@ -235,7 +242,11 @@ export interface IpcInvokeContract {
   'highlights.create': InvokeSpec<CreateHighlightRequest, Highlight>
   'highlights.update': InvokeSpec<UpdateHighlightRequest, Highlight>
   'highlights.delete': InvokeSpec<DeleteHighlightRequest, DeleteEntityResponse>
-  'cards.list': InvokeSpec<ListCardsRequest, KnowledgeCard[]>
+  'cards.list': InvokeSpec<ListCardsRequest & { day?: string }, KnowledgeCard[]>
+  'cards.get': InvokeSpec<{ cardId: string }, KnowledgeCard>
+  'cards.timeline': InvokeSpec<TimelineQuery, TimelinePage>
+  'cards.home': InvokeSpec<{ day: string }, HomeSnapshot>
+  'cards.calendar': InvokeSpec<CalendarQuery, string[]>
   'cards.search': InvokeSpec<SearchCardsRequest, CardSearchResult[]>
   'cards.create': InvokeSpec<CreateCardRequest, KnowledgeCard>
   'cards.update': InvokeSpec<UpdateCardRequest, KnowledgeCard>

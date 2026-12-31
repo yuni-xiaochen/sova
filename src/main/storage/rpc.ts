@@ -23,6 +23,7 @@ import type {
   CardSearchResult,
 } from '../../shared/ipc.ts'
 import type { KnowledgeCard } from '../../shared/knowledge.ts'
+import type { TimelineQuery, TimelinePage, CalendarQuery, HomeSnapshot } from '../../shared/timeline.ts'
 
 export interface SecretCommitOp {
   providerId: string
@@ -52,7 +53,11 @@ export interface StorageRpcApi {
   createHighlight(request: CreateHighlightRequest): Promise<Highlight>
   updateHighlight(request: UpdateHighlightRequest): Promise<Highlight>
   deleteHighlight(request: DeleteHighlightRequest): Promise<DeleteEntityResponse>
-  listCards(request: ListCardsRequest): Promise<KnowledgeCard[]>
+  listCards(request: ListCardsRequest & { day?: string }): Promise<KnowledgeCard[]>
+  getCard(request: { cardId: string }): Promise<KnowledgeCard>
+  timeline(request: TimelineQuery): Promise<TimelinePage>
+  home(request: { day: string }): Promise<HomeSnapshot>
+  calendar(request: CalendarQuery): Promise<string[]>
   searchCards(request: SearchCardsRequest): Promise<CardSearchResult[]>
   createCard(request: CreateCardRequest): Promise<KnowledgeCard>
   updateCard(request: UpdateCardRequest): Promise<KnowledgeCard>

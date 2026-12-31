@@ -26,7 +26,7 @@ export async function workspace() {
 }
 
 export function restoreV4(db: Database.Database) {
-  db.exec(`DROP TABLE recent_spaces; DROP TABLE favorite_spaces; DROP TABLE semester_selection;
+  db.exec(`DROP TABLE card_dates; DROP TABLE recent_spaces; DROP TABLE favorite_spaces; DROP TABLE semester_selection;
     DROP TABLE space_semesters; DROP TABLE semesters;
     DELETE FROM schema_migrations WHERE version > 4; PRAGMA user_version=4`)
 }

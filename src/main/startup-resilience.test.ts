@@ -221,7 +221,7 @@ async function bootMain(options: { healthy?: boolean; failSettings?: boolean; se
     async waitReady() {
       await vi.waitFor(() => {
         expect(windows).toHaveLength(1)
-        expect(handlers.size).toBe(22)
+        expect(handlers.size).toBe(26)
       })
     },
   }

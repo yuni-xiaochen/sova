@@ -1,3 +1,5 @@
+import { calendar, home, joinedCards, listDatedCards, timeline, writeDate } from './timeline.ts'
+import type { CalendarQuery, TimelineQuery } from '../../shared/timeline.ts'
 import type { SpaceChange } from '../../shared/spaces.ts'
 import { changeSpaces, insertSpace, readOrganizer } from './spaces.ts'
 import { randomUUID } from 'node:crypto'
@@ -5,7 +7,7 @@ import type Database from 'better-sqlite3'
 import type { Highlight, HighlightColor } from '../../shared/annotation.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from '../../shared/document.ts'
 import type {
-  CreateSpaceRequest,
+  CreateSpaceRequest, CreateCardRequest, UpdateCardRequest,
   ImportPdfRequest,
   ImportPdfResponse,
   ListCardsRequest,
@@ -88,7 +90,7 @@ export class StorageRepository {
   }
 
   private getCardRow(id: string): CardRow | undefined {
-    return this.db.prepare<unknown[], CardRow>('SELECT * FROM cards WHERE id = ?').get(id)
+    return this.db.prepare<unknown[], CardRow>(joinedCards + ' WHERE c.id = ?').get(id)
   }
 
   private findDocumentByHash(contentHash: string): DocumentRow | undefined {
@@ -411,28 +413,28 @@ export class StorageRepository {
     })
   }
 
-  listCards(input: ListCardsRequest): KnowledgeCard[] {
+  listCards(input: ListCardsRequest & { day?: string }): KnowledgeCard[] {
+    return this.run(() => listDatedCards(this.db, input))
+  }
+
+  getCard({ cardId }: { cardId: string }) {
     return this.run(() => {
-      const where: string[] = []
-      const params: unknown[] = []
-      if (input.documentId !== undefined) {
-        if (typeof input.documentId !== 'string' || !input.documentId) invalid()
-        where.push('source_document_id = ?')
-        params.push(input.documentId)
-      }
-      if (input.tag !== undefined) {
-        if (typeof input.tag !== 'string' || !input.tag) invalid()
-        where.push('EXISTS (SELECT 1 FROM card_tags t WHERE t.card_id = cards.id AND t.tag = ?)')
-        params.push(input.tag)
-      }
-      const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
-      return this.db
-        .prepare<unknown[], CardRow>(
-          `SELECT * FROM cards ${clause} ORDER BY created_at ASC, rowid ASC`,
-        )
-        .all(...params)
-        .map((row) => mapCard(row))
+      const row = this.getCardRow(cardId)
+      if (!row) throw notFound('Card not found')
+      return mapCard(row)
     })
+  }
+
+  timeline(input: TimelineQuery) {
+    return this.run(() => timeline(this.db, input))
+  }
+
+  home(input: { day: string }) {
+    return this.run(() => home(this.db, input))
+  }
+
+  calendar(input: CalendarQuery) {
+    return this.run(() => calendar(this.db, input))
   }
 
   searchCards(
@@ -441,13 +443,7 @@ export class StorageRepository {
     return this.run(() => searchCardsInDb(this.db, input))
   }
 
-  createCard(input: {
-    title: string
-    body: string
-    tags?: string[]
-    source?: CardSourceRef
-    relatedCardIds?: string[]
-  }): KnowledgeCard {
+  createCard(input: CreateCardRequest): KnowledgeCard {
     return this.run(() => {
       if (typeof input.title !== 'string' || !input.title.trim()) invalid()
       if (typeof input.body !== 'string') invalid()
@@ -485,20 +481,14 @@ export class StorageRepository {
           )
         this.writeCardTags(id, tags)
         this.writeCardRelations(id, relatedIds)
+        writeDate(this.db, id, input, tags, source.documentId, now)
       })
       create()
       return mapCard(this.getCardRow(id)!)
     })
   }
 
-  updateCard(input: {
-    cardId: string
-    title?: string
-    body?: string
-    tags?: string[]
-    source?: CardSourceRef | null
-    relatedCardIds?: string[]
-  }): KnowledgeCard {
+  updateCard(input: UpdateCardRequest): KnowledgeCard {
     return this.run(() => {
       const row = this.getCardRow(input.cardId)
       if (!row) throw notFound('Card not found')
@@ -527,6 +517,7 @@ export class StorageRepository {
           : sourceColumns(input.source)
       const title = input.title === undefined ? row.title : input.title.trim()
       const body = input.body === undefined ? row.body : input.body
+      const now = new Date().toISOString()
       const update = this.db.transaction(() => {
         this.db
           .prepare(
@@ -548,9 +539,10 @@ export class StorageRepository {
             source.anchorJson,
             source.highlightId,
             JSON.stringify(relatedIds),
-            new Date().toISOString(),
+            now,
             input.cardId,
           )
+        writeDate(this.db, input.cardId, input, tags, source.documentId, now, row)
         if (input.tags !== undefined) this.writeCardTags(input.cardId, tags)
         if (input.relatedCardIds !== undefined) this.writeCardRelations(input.cardId, relatedIds)
       })
