@@ -1,3 +1,4 @@
+import { Impact } from '../portfolio/Impact.tsx'
 import {
   BookOpen,
   BriefcaseBusiness,
@@ -137,7 +138,7 @@ function SpaceRow({
       </div>
       {confirming && (
         <div className="confirm-row" role="group" aria-label="确认删除空间">
-          <span>{documentCount ? '删除该空间及其中 ' + documentCount + ' 份文档？' : '删除该空间？'}个人记录和目标仍会保留。</span>
+          <span>{documentCount ? '删除该空间及其中 ' + documentCount + ' 份文档？' : '删除该空间？'}个人记录和目标仍会保留。<Impact kind="space" id={space.id} /></span>
           <div className="confirm-actions">
             <Button type="button" className="danger" disabled={pending} onClick={onConfirmDelete}>
               确认删除
@@ -153,17 +154,19 @@ function SpaceRow({
 }
 
 function DocumentConfirm({
+  id,
   pending,
   onConfirm,
   onCancel,
 }: {
+  id: string
   pending: boolean
   onConfirm: () => void
   onCancel: () => void
 }) {
   return (
     <div className="confirm-row" role="group" aria-label="确认删除文档">
-      <span>删除这份文档及其高亮记录？</span>
+      <span>删除这份文档及其高亮记录？<Impact kind="pdf" id={id} /></span>
       <div className="confirm-actions">
         <Button type="button" className="danger" disabled={pending} onClick={onConfirm}>
           确认删除
@@ -219,7 +222,7 @@ function DocumentRow({
         </button>
       </div>
       {confirming && (
-        <DocumentConfirm pending={pending} onConfirm={onConfirmDelete} onCancel={onCancelDelete} />
+        <DocumentConfirm id={doc.id} pending={pending} onConfirm={onConfirmDelete} onCancel={onCancelDelete} />
       )}
     </div>
   )

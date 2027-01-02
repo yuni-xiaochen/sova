@@ -3,6 +3,7 @@ import { CalendarDays, ChevronDown, CornerDownLeft, ExternalLink, Flag, Folder, 
 import { useRef, useState } from 'react'
 import { validDay } from '../../../../shared/spaces.ts'
 import { Button } from '../../components/ui/Button.tsx'
+import { Impact } from '../portfolio/Impact.tsx'
 import { useShell } from '../shell/store.ts'
 import { areaKeys, areas, entryTags, isComplete, localDay, type Area, type Editor } from './entries.ts'
 import { useToday } from './ContextPane.tsx'
@@ -219,7 +220,7 @@ export function EntryEditor({ editor }: { editor: Editor }) {
               </>
             ) : confirm === 'delete' ? (
               <>
-                <span className="mr-auto">确定删除这条{labels[kind]}？</span>
+                <span className="mr-auto">确定删除这条{labels[kind]}？{card && <Impact kind="card" id={card.id} />}</span>
                 <Button disabled={busy} onClick={() => setConfirm(undefined)}>取消</Button>
                 <Button disabled={busy} className="danger" onClick={() => void save(true)}>确认删除</Button>
               </>

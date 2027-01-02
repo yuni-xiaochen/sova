@@ -1,7 +1,8 @@
-import { ArrowLeft, CalendarDays, Check, Flag, Pencil } from 'lucide-react'
+import { Award, ArrowLeft, CalendarDays, Check, Flag, Pencil } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { KnowledgeCard } from '../../../../shared/knowledge.ts'
 import { Button } from '../../components/ui/Button.tsx'
+import { collect } from '../portfolio/actions.ts'
 import { useShell } from '../shell/store.ts'
 import { areas, isComplete, localDay, mapEntries, toggleStatus } from '../workspace/entries.ts'
 
@@ -37,7 +38,7 @@ export function TimelineDetail({ id }: { id: string }) {
       const s = useShell.getState()
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
       if (e.target instanceof Element && e.target.closest('[role="dialog"]')) return
-      if (!s.editor && !s.previewOpen && !s.settingsOpen) back()
+      if (!s.editor && !s.portfolioDialog && !s.previewOpen && !s.settingsOpen) back()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -79,6 +80,7 @@ export function TimelineDetail({ id }: { id: string }) {
           </div>
           <div className="time-buttons">
             <Button disabled={busy} onClick={() => useShell.setState({ editor: entry })}><Pencil />编辑</Button>
+            {entry.kind === 'journal' && <Button onClick={() => collect(id)}><Award />收为成果</Button>}
             {entry.kind === 'goal' && <Button disabled={busy} onClick={() => void toggle()}>
               <Check />{done ? '重新开启' : '完成目标'}
             </Button>}
