@@ -26,14 +26,15 @@ describe('schema migrations and database pragmas', () => {
       expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
       expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
       expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
-      expect(db.pragma('user_version', { simple: true })).toBe(6)
+      expect(db.pragma('user_version', { simple: true })).toBe(7)
 
       const rows = db
         .prepare<unknown[], { version: number; name: string; applied_at: string }>(
           'SELECT version, name, applied_at FROM schema_migrations',
         )
         .all()
-      expect(rows).toHaveLength(6)
+      expect(rows).toHaveLength(7)
+      expect(rows[6]).toMatchObject({ version: 7, name: 'portfolio' })
       expect(rows[5]).toMatchObject({ version: 6, name: 'card_dates' })
       expect(rows[4]).toMatchObject({ version: 5, name: 'personal_spaces' })
       expect(rows[3]).toMatchObject({ version: 4, name: 'highlight_rects' })
@@ -96,10 +97,10 @@ describe('schema migrations and database pragmas', () => {
     }
 
     const reopened = openDatabase(dbPath)
-    expect(reopened.pragma('user_version', { simple: true })).toBe(6)
+    expect(reopened.pragma('user_version', { simple: true })).toBe(7)
     expect(
       reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get(),
-    ).toEqual({ count: 6 })
+    ).toEqual({ count: 7 })
     reopened.close()
   })
 

@@ -1,3 +1,4 @@
+import { achievementTypes, evidenceLimit, publicLink } from '../../shared/portfolio.ts'
 import { validDay } from '../../shared/spaces.ts'
 import type { NormalizedRect } from '../../shared/document.ts'
 import type { IpcInvokeChannel, IpcInvokeRequest } from '../../shared/ipc.ts'
@@ -143,6 +144,14 @@ const calendarFilters = {
   area: optional(oneOf('course', 'research', 'career', 'exam', 'interest')),
   spaceId: optional(nonempty), milestonesOnly: optional(flag),
 }
+const bounded = (limit: number): Check => (v) => text(v) && v.length <= limit
+const materialKind = oneOf('pdf', 'card', 'record')
+const evidence = [
+  shape({ kind: oneOf('pdf'), id: nonempty, page: optional(validPageCount) }),
+  shape({ kind: oneOf('card', 'record'), id: nonempty }),
+  shape({ kind: oneOf('link'), url: (v) => text(v) && publicLink(v) }),
+]
+const portfolioFilters = { area: calendarFilters.area, spaceId: optional(nonempty) }
 const changes = [
   shape({ action: oneOf('saveSemester'), id: optional(nonempty), name: nonempty, startsOn: day, endsOn: day }),
   shape({ action: oneOf('deleteSemester'), semesterId: nonempty }),
@@ -194,6 +203,19 @@ const checks = {
     linkedCardId: optional(nullable(nonempty)),
   }),
   'highlights.delete': shape({ highlightId: nonempty }),
+  'portfolio.list': shape({ ...portfolioFilters, type: optional(oneOf(...achievementTypes)),
+    from: optional(day), to: optional(day), offset: optional(natural) }),
+  'portfolio.get': (v) => shape({ id: nonempty })(v) || shape({ recordId: nonempty })(v),
+  'portfolio.save': shape({
+    ...portfolioFilters, id: optional(nonempty), revision: optional(positive), originId: optional(nonempty),
+    title: (v) => nonempty(v) && bounded(160)(v), day, type: oneOf(...achievementTypes), draft: flag,
+    work: bounded(16000), contribution: bounded(16000), outcome: bounded(16000), reflection: bounded(16000),
+    evidence: (v) => Array.isArray(v) && v.length <= evidenceLimit &&
+      Object.keys(v).length === v.length && v.every((item) => evidence.some((check) => check(item))),
+  }),
+  'portfolio.delete': shape({ id: nonempty, revision: positive }),
+  'portfolio.materials': shape({ kind: materialKind, query: bounded(200), offset: optional(natural) }),
+  'portfolio.impact': shape({ kind: oneOf('pdf', 'card', 'space'), id: nonempty }),
   'cards.list': shape({ ...filters, day: optional(day) }),
   'cards.get': shape({ cardId: nonempty }),
   'cards.home': shape({ day }),

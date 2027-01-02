@@ -153,7 +153,7 @@ it('only exposes the bridge allowlists and removes exactly the subscribed wrappe
 
 it('registers all handlers and returns only normalized errors', async () => {
   const { handlers, invoke, settings, choosePdfFile } = await host()
-  expect(handlers.size).toBe(26)
+  expect(handlers.size).toBe(Object.keys(IPC_INVOKE_CHANNELS).length)
   expect([...handlers.keys()].sort()).toEqual(Object.values(IPC_INVOKE_CHANNELS).sort())
   const space = (await invoke('spaces.create', { name: '课程', category: 'course' })).data
   expect(await invoke('documents.importPdf', { spaceId: space.id })).toEqual({
@@ -415,6 +415,12 @@ it('rejects invalid arguments on every channel without mutating collections or s
     ['highlights.delete', { highlightId: 5 }],
     ['cards.list', { tag: 42 }],
     ['cards.get', { cardId: '' }],
+    ['portfolio.list', { offset: -1 }],
+    ['portfolio.get', { recordId: '', id: 'x' }],
+    ['portfolio.materials', { kind: 'link', query: '' }],
+    ['portfolio.save', { title: '缺少材料字段' }],
+    ['portfolio.delete', { id: 'x' }],
+    ['portfolio.impact', { kind: 'pdf', id: '' }],
     ['cards.timeline', { limit: 101 }],
     ['cards.home', { day: '2026-02-29' }],
     ['cards.calendar', { from: '2026-01-01' }],
@@ -469,7 +475,7 @@ it('rejects invalid arguments on every channel without mutating collections or s
     ['settings.update', { providers: { unknown: {} } }],
     ['settings.update', { theme: 'light', providers: { deepseek: { apiKey: 1 } } }],
   ]
-  expect(new Set(bad.map(([channel]) => channel)).size).toBe(26)
+  expect(new Set(bad.map(([channel]) => channel)).size).toBe(Object.keys(IPC_INVOKE_CHANNELS).length)
   for (const [channel, ...args] of bad) {
     expect(await raw(channel, ...args), channel).toMatchObject({
       ok: false,

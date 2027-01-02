@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 interface Migration {
   version: number
@@ -203,6 +203,28 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_card_dates_day ON card_dates(day DESC, card_id DESC);
       CREATE INDEX idx_card_dates_kind ON card_dates(kind, done, day DESC, card_id DESC);
       CREATE INDEX idx_card_dates_anniversary ON card_dates(substr(day,6), day DESC, card_id DESC);
+    `,
+  },
+  {
+    version: 7,
+    name: 'portfolio',
+    sql: `
+      CREATE TABLE achievements (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, day TEXT NOT NULL, type TEXT NOT NULL,
+        area TEXT, space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+        origin_id TEXT UNIQUE REFERENCES cards(id) ON DELETE SET NULL,
+        work TEXT NOT NULL, contribution TEXT NOT NULL, outcome TEXT NOT NULL, reflection TEXT NOT NULL,
+        draft INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_achievements_recent ON achievements(updated_at DESC, id DESC);
+      -- Keep typed references after their source disappears, so users can repair them.
+      CREATE TABLE achievement_evidence (
+        achievement_id TEXT NOT NULL REFERENCES achievements(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('card','record','pdf','link')),
+        target TEXT NOT NULL, page INTEGER, label TEXT NOT NULL,
+        PRIMARY KEY (achievement_id, position)
+      );
+      CREATE INDEX idx_evidence_source ON achievement_evidence(kind, target);
     `,
   },
 ]

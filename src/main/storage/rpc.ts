@@ -1,3 +1,7 @@
+import type {
+  Achievement, PortfolioItem, PortfolioPage, PortfolioQuery, SaveAchievement, RemoveAchievement,
+  Material, MaterialQuery, ImpactQuery,
+} from '../../shared/portfolio.ts'
 import type { SpaceChange, SpaceOrganizer } from '../../shared/spaces.ts'
 import type { Highlight } from '../../shared/annotation.ts'
 import type { CourseSpace, DocumentAnchor, StudyDocument } from '../../shared/document.ts'
@@ -36,6 +40,12 @@ export interface DeleteSpaceStorageResult extends DeleteEntityResponse {
 }
 
 export interface StorageRpcApi {
+  listAchievements(request: PortfolioQuery): Promise<PortfolioPage>
+  getAchievement(request: PortfolioItem): Promise<Achievement | null>
+  saveAchievement(request: SaveAchievement): Promise<Achievement>
+  deleteAchievement(request: RemoveAchievement): Promise<DeleteEntityResponse>
+  findMaterials(request: MaterialQuery): Promise<Material[]>
+  evidenceImpact(request: ImpactQuery): Promise<number>
   listSpaces(): Promise<CourseSpace[]>
   spaceOrganizer(): Promise<SpaceOrganizer>
   organizeSpace(request: SpaceChange): Promise<SpaceOrganizer>
