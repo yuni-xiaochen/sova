@@ -74,14 +74,21 @@ export function evidenceKey(ref: EvidenceRef) {
 }
 
 // Keep private lines out of both the preview and the clipboard.
-const secret = /(?:\b(?:api[-_ ]?key|access[-_ ]?token|token|authorization|secret|password|passwd|bearer|private[-_ ]?key)\b|密码|密钥|令牌)\s*(?:["']?\s*[:=：]|\s+)|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-|eyJ)[\w.-]{6,}|-----BEGIN .*PRIVATE KEY-----|[a-z\d_-]{40,}/i
-const path = /(?:file:|[a-z]:[\\/]|\\\\|~\/|(?:^|[\s("'=:：])\/(?!\/)|\/(?:users|home|var|tmp|private|mnt|volumes|etc|opt|root|storage)\/)/i
+const secretName = /(?:(?:\b|_)(?:api[-_ ]?key|token|authorization|secret|password|passwd|bearer|private[-_ ]?key|secret[-_ ]?(?:access[-_ ]?)?key|access[-_ ]?token)\b|密码|密钥|令牌)\s*(?:["']?\s*[:=：]|\s+)/i
+const secretValue = /\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-|eyJ)[\w.-]{6,}|[a-z\d_-]{40,}/i
+const credentials = /https?:\/\/[^/@\s?#]+@|[?&#](?:key|sig|signature|auth|code|credential|x-amz-[\w-]+)=/i
+const path = /(?:file:|[a-z]:[\\/]|\\\\|~\/|(?:^|[\s("'=:：])\/(?!\/)|\/(?:users|home|usr|var|tmp|private|mnt|volumes|etc|opt|root|storage)\/)/i
 export function safeExcerpt(input: string) {
   if (/-----BEGIN .*PRIVATE KEY-----/i.test(input)) return ''
-  return input.split(/\r\n?|\n/).filter((line) => !secret.test(line) && !path.test(line.replace(/https?:\/\//gi, ''))).join('\n').trim()
+  return input.split(/\r\n?|\n/).filter((line) => {
+    // Check encoded query names and path separators without changing the copied text.
+    const decoded = line.replace(/%([a-f\d]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    return !secretName.test(decoded) && !secretValue.test(decoded) && !credentials.test(decoded)
+      && !path.test(decoded.replace(/https?:\/\//gi, ''))
+  }).join('\n').trim()
 }
 
 export function publicLink(value: string) {
   return value.length <= 2048 && /^https?:\/\/[^/@\s?#\\]+(?:[/?#][^\s\\]*)?$/i.test(value)
-    && safeExcerpt(value) === value && !/[?&#](?:key|sig|signature|auth|code|credential|x-amz-\w+)=/i.test(value)
+    && safeExcerpt(value) === value
 }

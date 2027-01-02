@@ -81,6 +81,15 @@ it('rolls back invalid evidence and rejects stale, duplicate or incorrectly type
   expect(db.listDocuments({})).toHaveLength(1)
 })
 
+it('omits embedded credentials, signed links and encoded device paths from free text', () => {
+  const publicWork = '地图见 https://example.org/map?year=2026'
+  const lines = [
+    publicWork, 'OPENAI_API_KEY=example', 'AWS_SECRET_ACCESS_KEY=example', 'https://user:pass@example.org',
+    '见 https://example.org/?signature=example', 'https://example.org/?%74oken=example', 'D%3A%5Cpaper.pdf',
+  ]
+  expect(safeExcerpt(lines.join('\n'))).toBe(publicWork)
+})
+
 it('restricts IPC shapes, links and copyable lines', () => {
   for (const evidence of [
     [{ kind: 'pdf', id: 'p', page: 0 }], [{ kind: 'card', id: 'p', filePath: 'x' }],
