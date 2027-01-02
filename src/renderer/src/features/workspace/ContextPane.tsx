@@ -2,6 +2,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, FileText, FolderPlus, Plus } f
 import { useEffect, useMemo, useState } from 'react'
 import { Button, IconButton } from '../../components/ui/Button.tsx'
 import { selectDocument } from '../library/actions.ts'
+import { collect } from '../portfolio/actions.ts'
 import { useShell } from '../shell/store.ts'
 import { Sketch } from './Sketch.tsx'
 import { areas, localDay, monthDays, type Entry } from './entries.ts'
@@ -124,6 +125,7 @@ export function ContextPane({ entries, newSpace }: { entries: Entry[]; newSpace:
           {focus.card.body && <p>{focus.card.body}</p>}
           {focus.area && <p>{areas[focus.area]}</p>}
           {focus.card.event && <Button onClick={() => useShell.setState({ editor: focus })}>编辑这条记录</Button>}
+          {focus.kind === 'journal' && <Button onClick={() => collect(focus.card.id)}>收为成果</Button>}
         </section>
       )}
       {!journal && <section className="context-block recent-files">

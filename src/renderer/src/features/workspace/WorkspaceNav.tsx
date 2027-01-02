@@ -1,5 +1,5 @@
 import {
-  BookOpen, BriefcaseBusiness, Compass, FlaskConical, GraduationCap, Languages, Layers,
+  Award, BookOpen, BriefcaseBusiness, Compass, FlaskConical, GraduationCap, Languages, Layers,
   CalendarDays, ChevronLeft, ChevronRight, CircleHelp, FolderOpen, House,
   LayoutGrid, MessageCircle, Moon, NotebookText, PanelLeft, PanelRight, Search,
   Settings, SquarePen, Sun, Target, type LucideIcon,
@@ -55,7 +55,7 @@ export function ActivityRail() {
 }
 
 const links = [
-  ['today', CalendarDays], ['overview', LayoutGrid], ['goals', Target], ['journal', NotebookText],
+  ['today', CalendarDays], ['overview', LayoutGrid], ['goals', Target], ['journal', NotebookText], ['portfolio', Award],
 ] as const
 
 export function WorkspaceNav() {
@@ -66,7 +66,10 @@ export function WorkspaceNav() {
     <div className="workspace-nav">
       {links.map(([key, Icon]) => (
         <Button key={key} aria-pressed={(!area || view === 'journal') && (view === key || (key === 'goals' && view === 'completed'))}
-          onClick={() => navigate(key)}>
+          onClick={() => {
+            if (view === 'portfolio' && key === 'portfolio') useShell.setState({ focusedId: undefined })
+            else navigate(key)
+          }}>
           <Icon />{titles[key]}
         </Button>
       ))}

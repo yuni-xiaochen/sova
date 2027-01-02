@@ -1,8 +1,10 @@
+import type { PortfolioFilter } from '../portfolio/model.ts'
 import type { CourseSpace, StudyDocument } from '../../../../shared/index.ts'
 import type { Area, Destination } from '../workspace/entries.ts'
 
 interface Route {
   view: Destination
+  portfolioFilter?: PortfolioFilter
   timelineFilter?: { spaceId?: string; semesterId?: string; milestonesOnly?: boolean }
   area?: Area
   day?: string
@@ -34,13 +36,15 @@ function snapshot(state: Navigation): Visit {
   const { view, area, day, query, listPage, scrollTop, calendarMonth, focusedId } = state
   const reader = view === 'reader' ? { spaceId: state.spaceId, documentId: state.documentId } : {}
   return { view, area, day, query, listPage, scrollTop, calendarMonth, focusedId,
-    projectId: state.projectId, spaceTab: state.spaceTab, timelineFilter: state.timelineFilter, ...reader }
+    projectId: state.projectId, spaceTab: state.spaceTab, timelineFilter: state.timelineFilter,
+    portfolioFilter: state.portfolioFilter, ...reader }
 }
 
 function activate(state: Navigation, next: Visit) {
   return {
     ...next,
     timelineFilter: next.timelineFilter,
+    portfolioFilter: next.portfolioFilter,
     projectId: next.projectId,
     spaceTab: next.spaceTab,
     savedRecord: undefined,

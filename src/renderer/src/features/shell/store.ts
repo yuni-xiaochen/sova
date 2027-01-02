@@ -1,3 +1,4 @@
+import type { PortfolioDialog } from '../portfolio/model.ts'
 import { create } from 'zustand'
 import { organize } from '../spaces/organizer.ts'
 import { saveSelection } from '../library/selectionStorage.ts'
@@ -37,6 +38,7 @@ export interface PendingJump {
 interface ShellState extends Navigation {
   previewOpen: boolean
   move: (direction: Direction) => void
+  portfolioDialog?: PortfolioDialog
   editor?: Editor
   quickRecord: (preset?: Pick<Editor, 'template' | 'area' | 'projectId'>) => void
   savedRecord?: { id: string; day: string; area?: Area; projectId?: string; reveal?: boolean }
@@ -110,7 +112,7 @@ export const useShell = create<ShellState>((set, get) => ({
   },
   move(direction) {
     const state = get()
-    if (state.editor || state.settingsOpen || state.previewOpen) return
+    if (state.editor || state.portfolioDialog || state.settingsOpen || state.previewOpen) return
     const next = travel(state, direction)
     if (!next) return
     set(next)

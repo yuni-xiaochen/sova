@@ -11,7 +11,7 @@ export function useEntries() {
   const day = useShell((s) => s.day)
   const view = useShell((s) => s.view)
   const today = localDay(useToday())
-  const scope = view === 'reader' || (view === 'journal' && !day) ? 'none'
+  const scope = view === 'portfolio' || view === 'reader' || (view === 'journal' && !day) ? 'none'
     : view === 'today' ? 'home/' + today : day ?? 'all'
   const [snapshot, setSnapshot] = useState<{
     scope: string

@@ -8,6 +8,9 @@ import { SpaceContext } from '../spaces/SpaceContext.tsx'
 import { ReaderPane } from './ReaderPane.tsx'
 import { SidebarPane } from './SidebarPane.tsx'
 import { useShell, watchTheme } from './store.ts'
+import { PortfolioPage, PortfolioAside } from '../portfolio/PortfolioPage.tsx'
+import { PortfolioEditor } from '../portfolio/PortfolioEditor.tsx'
+import { useCurrentAchievement } from '../portfolio/actions.ts'
 import { TimelineDetail } from '../timeline/TimelineDetail.tsx'
 import { ContextPane } from '../workspace/ContextPane.tsx'
 import { EntryEditor } from '../workspace/EntryEditor.tsx'
@@ -47,6 +50,8 @@ export function WorkbenchShell() {
   useEffect(() => {
     if (reading || assistant) setInspectorStarted(true)
   }, [reading, assistant])
+  const portfolioDialog = useShell((s) => s.portfolioDialog)
+  const current = useCurrentAchievement()
   const data = useEntries()
   const entries = useMemo(() => projectId ? data.entries.filter((item) => item.projectId === projectId)
     : area ? data.entries.filter((item) => item.area === area) : data.entries,
@@ -90,7 +95,7 @@ export function WorkbenchShell() {
     function onKey(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
       const state = useShell.getState()
-      if (state.editor || state.settingsOpen || state.previewOpen || useOrganizer.getState().dialog) return
+      if (state.editor || state.portfolioDialog || state.settingsOpen || state.previewOpen || useOrganizer.getState().dialog) return
       if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         event.preventDefault()
         if (!event.repeat) state.move(event.key === 'ArrowLeft' ? 'back' : 'forward')
@@ -161,7 +166,7 @@ export function WorkbenchShell() {
             <main className="pane reader">
               {reading ? (
                 <ReaderPane toggleLeft={() => toggle(left)} />
-              ) : (
+              ) : view === 'portfolio' ? <PortfolioPage current={current} /> : (
                 <Workspace key={[view, view === 'journal' ? undefined : area, day, projectId].join('/')} data={{ ...data, entries }} />
               )}
             </main>
@@ -177,7 +182,8 @@ export function WorkbenchShell() {
             collapsedSize="0%"
           >
             <aside aria-label={reading ? '伴读面板' : '工作台工具'} inert={inspectorCollapsed} className="pane inspector">
-              {!reading && !assistant && (detailId ? <TimelineDetail key={detailId} id={detailId} />
+              {!reading && !assistant && (view === 'portfolio' ? !inspectorCollapsed && <PortfolioAside current={current} />
+                : detailId ? <TimelineDetail key={detailId} id={detailId} />
                 : view === 'spaces' || view === 'space' ? <SpaceContext entries={entries} /> : (
                 <ContextPane entries={entries} newSpace={() => {
                   if (sidebarCollapsed) toggle(left)
@@ -197,6 +203,7 @@ export function WorkbenchShell() {
       </div>
       {settingsOpen && <Suspense fallback={null}><ModelSettingsDialog /></Suspense>}
       {editor && <EntryEditor editor={editor} />}
+      {portfolioDialog && <PortfolioEditor dialog={portfolioDialog} />}
       <RecordFeedback />
       <SemesterDialog />
       {previewOpen && <PreviewDialog onExit={(record) => {
